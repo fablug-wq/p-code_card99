@@ -6,10 +6,8 @@ are 6K on 8K boundaries; the p-System skips the gaps when it reads on
 (the mask >17FE and the step >0802 in its RAM variables >2CDE/>2CE0), and
 it runs the code segments in place from GROM.
 
-A cartridge (FinalGROM99) has GROMs 3-7: 40K, linear, from >6000. The new
-layout removes the gaps (the order and the offsets of the data stay as they
-are, so everything read on across a gap reads on in the same way), drops
-the 4K of 9900 code at >E800 (it goes to ROM) and, if asked, one segment.
+Segment offsets and long jumps count the gaps, so the p-System keeps these
+addresses in the cartridge; layout.py rearranges the volume for 40K.
 """
 import struct
 

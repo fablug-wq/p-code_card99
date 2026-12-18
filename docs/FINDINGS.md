@@ -62,6 +62,42 @@ ti99-headless as an external card (`harness/pcode_card.cjs`), traced with
      could come from ROM, but GROMs 0-6 are still 42K, and the p-System's
      block → GROM address mapping would have to change.
 
+## The FinalGROM99 cartridge (branch `finalgrom99`)
+
+`python3 -m pcode99.build` writes `out/PCODE8.bin` (32K ROM, 4 banks) and
+`out/PCODEG.bin` (40K GROM >6000->FFFF). It boots to `Command: E(dit, R(un`
+like the card (tests/test_cartridge.py), without REALOPS and LONGOPS.
+
+- **The gaps cannot be closed in the p-code.** Segment offsets (procedure
+  dictionary, constant pool) count the 6K gaps, and so do the long jumps
+  inside procedures that run across a gap (`UJPL +>0803` before the gap).
+  Moving the code would mean rewriting p-code.
+- **Virtual GROM addresses.** The p-System keeps the card's addresses
+  (block table, mask >17FE / step >0802, base 0). The ROM translates every
+  address it writes to the GROM port: `physical = v + TAB[v >> 12]`, 16
+  words at >6038. The sites (card addresses): >4158 (IC, R8), >4190 (word
+  read, R1), >4F70 and >50B2 (R4, port in R1: through bank 3), bank 1
+  >584A, >5864, >597E, >5998, >59B4 (block reads and the block table, R6).
+  R2 is the scratch register, saved in RAM >3532 (freed in the bank switch
+  routines; the p-System never takes a real interrupt, it polls).
+- **8K wrap.** A GROM's address counter wraps inside its 8K chip, so what
+  is read in sequence must not cross a cartridge chip boundary. `layout.py`
+  cuts the virtual space into 4K granules (A = >x000->x0FFF, B = >x1000->
+  >x17FD of a card GROM), moves the segments that do not cross a gap so
+  that none crosses >x1000, keeps the seven that do cross one at their
+  offset in the GROM (GETCMD, FILEOPS: their GROM stays whole), and packs
+  the granules into the five 8K chips. Blocks are read one at a time from
+  their table entry, so they can move.
+- **ROM space**: the card's power-up/boot code (>6038->6093 common) holds
+  TAB and two glue routines; the cassette driver (bank 1 >5BC8->5F5C) is
+  replaced by "volume not on line" and holds the bank 1 glue; bank 3 holds
+  the bank 0 glue (entered and left at the same address with a different
+  instruction in each bank).
+- **Boot**: menu "P-SYSTEM" → bank 0 >7FFA `CLR @>6004` → bank 2 >7FFE
+  `JMP >7F10`: copies the low-memory code from a stream in bank 2, then the
+  card's init at >2004 (its second copy at >2008 becomes `CLR @>6000`).
+- **Size**: without REALOPS and LONGOPS the volume is 36.5K of 40K.
+
 ## Files
 
 - `pcode99/extract.py` — ROM/GROM out of `p-code-card.ts`.
@@ -71,3 +107,9 @@ ti99-headless as an external card (`harness/pcode_card.cjs`), traced with
 - `harness/pcode_trace.cjs` — the same with a trace (executed addresses per
   bank, RAM PCs, GROM accesses by PC and GROM page, CRU writes).
 - `tests/test_reference.py` — the real card boots to `Command: E(dit, R(un`.
+- `pcode99/reloc.py`, `pcode99/bootcode.py`, `pcode99/volume.py`,
+  `pcode99/layout.py`, `pcode99/build.py` — the cartridge build.
+- `tests/test_cartridge.py` — the layout's invariants; the cartridge boots.
+- `harness/gromlog.cjs`, `harness/pchist.cjs`, `harness/cartwatch.cjs` —
+  debugging: GROM addresses set, PC history before an address, writes to
+  the cartridge space (bank switches).

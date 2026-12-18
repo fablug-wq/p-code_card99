@@ -4,8 +4,11 @@ ROM (write-to-ROM banking, >6000 + 2 * bank):
   bank 0, 1  the card's two ROM banks, moved from >4000 to >6000
   bank 2     the low-memory code the card copied from GROM >E804, moved too,
              with the copy loop at the same addresses as in bank 0
-  bank 3     empty (a power of two of banks)
-GROM >6000->FFFF: the OS: volume without the 6K GROM gaps (volume.py).
+  bank 3     the GROM address translation for bank 0's code
+GROM >6000->FFFF: the OS: volume without the 6K GROM gaps (volume.py). The
+p-System keeps the card's GROM addresses (gaps included: segment offsets and
+long jumps count them); the ROM translates each address it writes to the
+GROM port (patch_xlat).
 
   python3 -m pcode99.build [--drop SEGMENT] [--out DIR]
 """
@@ -13,7 +16,7 @@ import argparse
 import os
 import struct
 
-from . import bootcode, extract, paths, reloc, volume
+from . import bootcode, extract, layout, paths, reloc, volume
 
 ROOT = paths.ROOT
 SHIFT = 0x2000
@@ -31,77 +34,171 @@ def asm(words):
 
 # ---------------------------------------------------------------- ROM
 
-def patch_boot(b0, bank2):
-    """The power-up (>6038) without GROM: the two blocks of low-memory code
-    come from bank 2 (copy loop at >6074 in bank 2, entered from >6070 in
-    bank 0)."""
-    o = lambda a: a - 0x6000
-    # >6044: boot
-    boot = asm([
+# Addresses in the cartridge ROM (the card's >4000 + >2000).
+T0 = 0x3532              # RAM word (freed in the bank switch routines): R2 saved
+TAB = 0x6038             # common area: GROM delta for each 4K of virtual address
+XA2, XB2, INIT_RET = 0x6058, 0x606E, 0x6088
+BOOT2 = 0x7F10           # bank 2: the boot
+ENTRY = 0x7FFA           # bank 0: the menu's start address
+GLUE1 = 0x7BD2           # bank 1: free (the cassette driver's code)
+GLUE3 = 0x7000           # bank 3
+XLAT_BANK = 3
+
+
+def o(a):
+    return a - 0x6000
+
+
+def put(img, addr, words, expect=None):
+    if expect is not None:
+        have = bytes(img[o(addr):o(addr) + 2 * len(expect)])
+        assert have == asm(expect), "%04X: %s, not %s" % (addr, have.hex(), asm(expect).hex())
+    code = asm(words)
+    img[o(addr):o(addr) + len(code)] = code
+    return addr + len(code)
+
+
+def nops(img, lo, hi):
+    for a in range(lo, hi, 2):
+        w16(img, o(a), 0x1000)
+
+
+def B(a):
+    return [0x0460, a]
+
+
+# Translation of a virtual GROM address (the card's layout, with the 6K
+# gaps) in register v to the cartridge's GROM: v + TAB[v >> 12], R2 as the
+# scratch register (saved in T0).
+def xl_head(v):
+    return [0xC802, T0,               # MOV  R2,@T0
+            0xC080 | v,               # MOV  Rv,R2
+            0x09C2,                   # SRL  R2,12
+            0xA082]                   # A    R2,R2
+
+
+def xl_tail(v, port_write):
+    return [0xC0A2, TAB,              # MOV  @TAB(R2),R2
+            0xA080 | v] + port_write + [  # A Rv,R2; write R2 (high, low)
+            0xC0A0, T0]               # MOV  @T0,R2
+
+
+def at_r13():                         # MOVB R2,@>0402(R13), twice
+    return [0xDB42, 0x0402, 0x06C2, 0xDB42, 0x0402]
+
+
+def at_r1():                          # MOVB R2,@>0402(R1), twice
+    return [0xD842, 0x0402, 0x06C2, 0xD842, 0x0402]
+
+
+def at_r5():                          # MOVB R2,*R5, twice
+    return [0xD542, 0x06C2, 0xD542]
+
+
+def patch_xlat(b0, b1, b3, tab):
+    """Every place where the card's code writes a GROM address goes through
+    the translation: the p-System keeps the addresses of the card's GROMs."""
+    for img in (b0, b1):
+        put(img, TAB, tab)
+        # In-place p-code, IC in R8 (>4158 in the card), back with RT
+        put(img, 0x6158, xl_head(8) + B(XA2),
+            [0xDB48, 0x0402, 0x1000, 0xDB60, 0x8391, 0x0402, 0x045B])
+        put(img, XA2, xl_tail(8, at_r13()) + [0x045B])
+        # In-place word read, address in R1 (>4190), on at >619C
+        put(img, 0x6190, xl_head(1)[:4] + B(XB2),
+            [0xDB41, 0x0402, 0x1000, 0xDB60, 0x8383, 0x0402])
+        put(img, XB2, [0xA082] + xl_tail(1, at_r13()) + B(0x619C))
+        put(img, INIT_RET, [0x020C, 0x8300, 0x045C])     # LI R12,>8300; B *R12
+        nops(img, INIT_RET + 6, 0x6094)
+        # Volume header and block table reads, R4 to the port in R1 (>4F70):
+        # through bank 3, back to bank 0 (only bank 0 runs it).
+        put(img, 0x6F70, [0xC802, T0, 0x04E0, 0x6000 + 2 * XLAT_BANK, 0x1009, 0x1000],
+            [0xD844, 0x0402, 0x1000, 0xD860, 0x8389, 0x0402])
+    # bank 3 continues the same addresses
+    b3[0:0x1000] = b0[0:0x1000]
+    g = GLUE3
+    gd = g
+    g = put(b3, g, xl_head(4)[2:] + xl_tail(4, at_r1()) + B(0x6F74))
+    put(b3, 0x6F74, [0x04E0, 0x6000] + B(gd))            # CLR @>6000 (back) / entry
+    # Block reads (>5094 path, bank 0 >50B2): R4 to the port in R1, B *R6
+    gc = g
+    g = put(b3, g, xl_head(4)[2:] + xl_tail(4, at_r1()) + B(0x70B6))
+    put(b0, 0x70B2, [0xC802, T0, 0x04E0, 0x6000 + 2 * XLAT_BANK, 0x0456, 0x1000],
+        [0xD844, 0x0402, 0x1000, 0xD860, 0x8389, 0x0402, 0x0456])
+    put(b3, 0x70B6, [0x04E0, 0x6000] + B(gc))
+    # Bank 1: block reads and the volume table, R6 to *R5.
+    g = GLUE1
+    for site in (0x784A, 0x7864, 0x797E, 0x7998, 0x79B4):
+        put(b1, site, B(g) + [0x1000, 0x1000], [0xD546, 0x06C6, 0xD546, 0x06C6])
+        g = put(b1, g, xl_head(6) + xl_tail(6, at_r5()) + B(site + 8))
+    assert g <= 0x7F5C
+
+
+def patch_cassette(b1):
+    """No cassette: its two entries (>5B22 write, >5B68 read in the card)
+    call a vector that answers "volume not on line"; its code is free."""
+    put(b1, 0x7B22, [0x0204, 0x7BC8], [0x0204, 0x5C38])
+    put(b1, 0x7B68, [0x0204, 0x7BC8], [0x0204, 0x5D3C])
+    put(b1, 0x7BC8, [0x2824, 0x7BCC, 0x0200, 0x0009, 0x0380])   # WS >2824: R0 = 9; RTWP
+    for a in range(0x7BD2, 0x7F5C, 2):
+        w16(b1, o(a), 0)
+
+
+def patch_boot(bank2, nblocks):
+    """Bank 2: the boot, from the menu (bank 0 >7FFA: CLR @>6004, then bank 2
+    >7FFE: JMP BOOT2). Copies the low-memory code (the stream), then the
+    card's init (>2004), which switches back to bank 0 (patched >2008) and
+    returns to INIT_RET (>8300 in R12, the PME)."""
+    put(bank2, BOOT2, [
         0x02E0, 0x8380,          # LWPI >8380
-        0x0204, 0x9C02,          # LI   R4,>9C02    (GROM write address port)
+        0x0204, 0x9C02,          # LI   R4,>9C02
         0x04E0, 0x3900,          # CLR  @>3900
-        0x0201, STREAM,          # LI   R1,STREAM   (bank 2)
-        0x06A0, 0x6070,          # BL   @>6070      first block
-        0x06A0, 0x2004,          # BL   @>2004      (calls >6070 again)
-        0x020C, 0x8300,          # LI   R12,>8300
-        0x045C,                  # B    *R12
-    ])
-    b0[o(0x6044):o(0x6044) + len(boot)] = boot
-    for a in range(0x6044 + len(boot), 0x606C, 2):
-        w16(b0, o(a), 0x1000)    # NOP
-    # >6070 in bank 0: switch to bank 2; >6082: back here
-    w16(b0, o(0x6070), 0x04E0)   # CLR @>6004
-    w16(b0, o(0x6072), 0x6000 + 2 * DATA_BANK)
-    for a in range(0x6074, 0x6082, 2):
-        w16(b0, o(a), 0x1000)
-    w16(b0, o(0x6082), 0x04C3)   # CLR R3     (as the card's loop left it)
-    w16(b0, o(0x6084), 0x045B)   # RT
-    for a in range(0x6086, 0x6092, 2):
-        w16(b0, o(a), 0x1000)
-    assert b0[o(0x6092):o(0x6094)] == b"\x06\x9B"   # the power-up's return (JEQ >6092)
-    # >6074 in bank 2: the copy loop
-    loop = asm([
-        0xC171,                  # MOV  *R1+,R5     RAM address
-        0xC1B1,                  # MOV  *R1+,R6     words
-        0xCD71,                  # MOV  *R1+,*R5+
-        0x0606,                  # DEC  R6
-        0x16FD,                  # JNE  >6078
-        0x04E0, 0x6000,          # CLR  @>6000      back to bank 0 (>6082)
-    ])
-    bank2[o(0x6074):o(0x6074) + len(loop)] = loop
+        0x0201, STREAM,          # LI   R1,STREAM
+        0xC171,                  # L: MOV *R1+,R5   address (0: end)
+        0x1305,                  #    JEQ  done
+        0xC1B1,                  #    MOV  *R1+,R6  words
+        0xCD71,                  # L2: MOV *R1+,*R5+
+        0x0606,                  #    DEC  R6
+        0x16FD,                  #    JNE  L2
+        0x10F9,                  #    JMP  L
+        0x04C3,                  # done: CLR R3
+        0x020B, INIT_RET,        # LI   R11,INIT_RET
+        0x0460, 0x2004])         # B    @>2004
+    put(bank2, 0x7FFE, [0x1000 | ((BOOT2 - 0x8000) // 2 & 0xFF)])
 
 
 def patch_menu(b0):
-    """A program list in the cartridge header: "P-SYSTEM" starts the
-    card's power-up routine (>6038)."""
+    """A program list in the cartridge header: "P-SYSTEM" starts at ENTRY."""
     entry = 0x7FEC
-    data = asm([0x0000, 0x6038]) + bytes([8]) + b"P-SYSTEM"
+    data = asm([0x0000, ENTRY]) + bytes([8]) + b"P-SYSTEM"
     b0[entry - 0x6000:entry - 0x6000 + len(data)] = data
     w16(b0, 0x0006, entry)
+    put(b0, ENTRY, [0x04E0, 0x6000 + 2 * DATA_BANK])  # CLR @>6004
 
 
 def patch_ram(ram):
     """The low-memory code (8K image at >2000)."""
-    o = lambda a: a - 0x2000
-    # GROM: the OS: volume (port table >2CFA + 2*(unit-15), base table
-    # >2D6C + 2*(unit-15)) moves from the card's port to the console port,
-    # at GROM >6000, without 6K gaps.
-    assert ram[o(0x2CFE):o(0x2D00)] == b"\x5B\xFC"
-    w16(ram, o(0x2CFE), 0x9800)
-    assert ram[o(0x2D70):o(0x2D72)] == b"\x00\x00"
-    w16(ram, o(0x2D70), 0x6000)
-    assert ram[o(0x2CDE):o(0x2CE2)] == b"\x17\xFE\x08\x02"
-    w16(ram, o(0x2CDE), 0xFFFF)  # never skip
-    w16(ram, o(0x2CE0), 0x0000)
-    # Bank switch: CRU >1F80 bit 0 -> write to >6002 / >6000.
-    for addr, bank in ((0x352C, 1), (0x353C, 0)):
-        assert ram[o(addr):o(addr) + 2] == b"\xC8\x0C"
-        code = asm([0x04E0, 0x6000 + 2 * bank, 0x045B, 0x1000, 0x1000, 0x1000, 0x1000, 0x1000])
-        ram[o(addr):o(addr) + 16] = code
+    r = lambda a: a - 0x2000
+    # GROM: the OS: volume (port table >2CFA + 2*(unit-15)) moves from the
+    # card's port to the console port. Its addresses stay the card's: the
+    # ROM translates them (patch_xlat).
+    assert ram[r(0x2CFE):r(0x2D00)] == b"\x5B\xFC"
+    w16(ram, r(0x2CFE), 0x9800)
+    # The init's second copy (BL @>6070): back to bank 0 instead.
+    assert ram[r(0x2008):r(0x200C)] == asm([0x06A0, 0x6070])
+    ram[r(0x2008):r(0x200C)] = asm([0x04E0, 0x6000])
+    # Bank switch: CRU >1F80 bit 0 -> write to >6002 / >6000 (>3540 is an
+    # entry too). >3532 (T0) is free.
+    assert ram[r(0x352C):r(0x352E)] == b"\xC8\x0C"
+    ram[r(0x352C):r(0x354C)] = asm([
+        0x04E0, 0x6002, 0x045B,                 # >352C CLR @>6002; RT
+        0, 0, 0, 0, 0,                          # >3532 free (T0)
+        0x04E0, 0x6000,                         # >353C CLR @>6000
+        0x04E0, 0x6000, 0x045B,                 # >3540 CLR @>6000; RT
+        0, 0, 0])                               # >3546 free
 
 
-def build_rom(rom, grom):
+def build_rom(rom, grom, tab):
     b0, b1 = (bytearray(x) for x in extract.banks(rom))
     ram = bootcode.ram_image(grom)
     images = reloc.Images(b0, b1, ram)
@@ -121,69 +218,44 @@ def build_rom(rom, grom):
     reloc.apply(images, moves)
     b0, b1, ram = images.img["b0"], images.img["b1"], images.img[reloc.RAM]
     assert b0[:0x1000] == b1[:0x1000]
-    bank2 = bytearray(0x2000)
-    patch_boot(b0, bank2)
-    b1[0x0000:0x1000] = b0[0x0000:0x1000]
+    # No power-up routine (the card's, at >6038, is gone).
+    for img in (b0, b1):
+        w16(img, 0x0004, 0)
+    bank2, b3 = bytearray(0x2000), bytearray(0x2000)
+    patch_cassette(b1)
+    patch_xlat(b0, b1, b3, tab)
+    assert b0[:0x1000] == b1[:0x1000]
     patch_menu(b0)
     patch_ram(ram)
     stream = bytearray()
-    for addr, data in bootcode.blocks(grom):
+    blocks = bootcode.blocks(grom)
+    for addr, data in blocks:
         data = bytes(ram[addr - 0x2000:addr - 0x2000 + len(data)])
         stream += asm([addr, len(data) // 2]) + data
+    stream += asm([0])
     bank2[STREAM - 0x6000:STREAM - 0x6000 + len(stream)] = stream
-    assert STREAM - 0x6000 + len(stream) <= 0x2000
-    return bytes(b0) + bytes(b1) + bytes(bank2) + bytes(0x2000), moves
+    assert STREAM - 0x6000 + len(stream) <= o(BOOT2)
+    patch_boot(bank2, len(blocks))
+    return bytes(b0) + bytes(b1) + bytes(bank2) + bytes(b3), moves
 
 
 # ---------------------------------------------------------------- GROM
 
-def build_grom(grom, drop=None):
-    """The OS: volume at >6000, gaps removed; drop: a segment left out."""
-    blocks = volume.table(grom)
-    vol, files = volume.directory(grom, blocks)
-    segs = volume.segments(grom, blocks, files[0]["first"])
-    P = volume.pos
-    stream = bytearray()
-    for chip in range(8):
-        stream += grom[chip * 0x2000:chip * 0x2000 + volume.GAP_FREE]
-    end = P(blocks[max(blocks)])           # the end-of-volume entry
-    cut = (end, end)
-    if drop:
-        seg = [s for s in segs if s[0] == drop]
-        if not seg:
-            raise SystemExit("no segment %s" % drop)
-        name, first, size, dict_blk, idx = seg[0]
-        nblk = (size + 511) // 512
-        cut = (P(blocks[first]), P(blocks[first + nblk]))
-        # Out of its dictionary: no code there any more.
-        d = P(blocks[dict_blk]) + 4 * idx
-        stream[d:d + 4] = b"\0\0\0\0"
-    removed = cut[1] - cut[0]
-    new = stream[:cut[0]] + stream[cut[1]:end]
-
-    def where(a):
-        p = P(a)
-        if p >= cut[1]:
-            p -= removed
-        elif p > cut[0]:
-            p = cut[0]
-        return 0x6000 + p
-    if len(new) > 0xA000:
-        raise SystemExit("GROM too big: %d bytes, %d over 40K" % (len(new), len(new) - 0xA000))
-    for blk, a in blocks.items():
-        w16(new, 2 * (blk + 2), where(a))
-    w16(new, 2 * (max(blocks) + 2), 0x6000 + len(new))
-    return bytes(new) + bytes(0xA000 - len(new))
+def build_grom(grom, drop=("REALOPS", "LONGOPS")):
+    """The OS: volume rearranged in 40K (layout.py), some segments left out.
+    -> (GROM image, TAB)."""
+    img, tab, us, ps, at = layout.build(grom, drop)
+    return img, tab
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--drop", default="REALOPS")
+    ap.add_argument("--drop", default="REALOPS,LONGOPS")
     ap.add_argument("--out", default=os.path.join(ROOT, "out"))
     args = ap.parse_args(argv)
     rom, grom = extract.extract(paths.pcode_ts())
-    crom, moves = build_rom(rom, grom)
-    cgrom = build_grom(grom, args.drop)
+    cgrom, tab = build_grom(grom, tuple(x for x in args.drop.split(",") if x))
+    crom, moves = build_rom(rom, grom, tab)
     os.makedirs(args.out, exist_ok=True)
     for name, data in (("PCODE8.bin", crom), ("PCODEC.bin", crom), ("PCODEG.bin", cgrom)):
         open(os.path.join(args.out, name), "wb").write(data)

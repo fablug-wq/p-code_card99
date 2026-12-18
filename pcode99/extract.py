@@ -10,7 +10,8 @@ import sys
 
 
 def extract(ts_path):
-    text = open(ts_path, encoding="utf-8").read()
+    with open(ts_path, encoding="utf-8") as f:
+        text = f.read()
     out = {}
     for name in ("PCODE_DSR_ROM", "PCODE_GROM"):
         m = re.search(r"export const %s = \[(.*?)\];" % name, text, re.S)
