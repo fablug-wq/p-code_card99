@@ -182,7 +182,7 @@ def inline_words(image, base, target, link):
         if not ins.valid:
             return None
         n += ins.text.count("*R%d+" % link)
-        if not ins.falls or ins.targets or ins.indirect:
+        if not ins.falls:
             break
         a += ins.size
     return n
