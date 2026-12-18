@@ -1,0 +1,5 @@
+tools/ti99-headless/
+build/
+out/
+__pycache__/
+*.pyc
