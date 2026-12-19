@@ -14,8 +14,10 @@ and the pager copies a swapped-out piece into GRAM when TAB says 0.
   python3 -m pcode99.build [--drop SEGMENT] [--out DIR]
 """
 import argparse
+import io
 import os
 import struct
+import zipfile
 
 from . import bootcode, extract, layout, paths, reloc, volume
 
@@ -362,6 +364,32 @@ def build_grom(grom, drop=()):
     return img, tab, sv
 
 
+LAYOUT = """<?xml version="1.0" encoding="utf-8"?>
+<romset version="1.0">
+   <resources>
+      <rom id="romimage" file="PCODEC.bin"/>
+      <rom id="gromimage" file="PCODEG.bin"/>
+   </resources>
+   <configuration>
+      <pcb type="paged378">
+         <socket id="rom_socket" uses="romimage"/>
+         <socket id="grom_socket" uses="gromimage"/>
+      </pcb>
+   </configuration>
+</romset>
+"""
+
+
+def rpk(crom, cgrom):
+    """One file for emulators (js99er, MAME): ROM + GROM, write-to-ROM banking."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("layout.xml", LAYOUT)
+        z.writestr("PCODEC.bin", crom)
+        z.writestr("PCODEG.bin", cgrom)
+    return buf.getvalue()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--drop", default="")
@@ -374,6 +402,8 @@ def main(argv=None):
     for name, data in (("PCODE8.bin", crom), ("PCODEC.bin", crom), ("PCODEG.bin", cgrom)):
         with open(os.path.join(args.out, name), "wb") as f:
             f.write(data)
+    with open(os.path.join(args.out, "PCODE.rpk"), "wb") as f:
+        f.write(rpk(crom, cgrom))
     print("ROM %d bytes (%d words moved), GROM %d bytes" % (len(crom), len(moves), len(cgrom)))
 
 

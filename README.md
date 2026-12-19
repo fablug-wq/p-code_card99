@@ -12,6 +12,9 @@ the card works and how the cartridge is built.
 python3 -m pcode99.build      # out/PCODEC.bin (ROM, 8 banks) + out/PCODEG.bin (GROM, GRAM mode)
 ```
 
+For emulators (js99er, MAME): `out/PCODE.rpk`, ROM and GROM in one file
+(turn GRAM on in js99er's options).
+
 On the FinalGROM99's SD card: `PCODEC.bin` and `PCODEG.bin` (one image,
 ROM + GROM). The GROM file asks for GRAM mode (byte 3 = `G`): the cartridge
 swaps parts of the p-System into GRAM.
