@@ -28,7 +28,7 @@ CHIP = 0x2000                    # cartridge GROM chip
 N_CHIPS = 5                      # GROMs 3-7
 BASE = 0x6000
 FIXED_END = 0x34A                # header, block table, directory, block 6
-HEADER = 16                      # GROM >6000: FinalGROM99's header (not the p-System's)
+HEADER = 0x30                    # GROM >6000: the cartridge's GPL header and menu entry (build.gpl_menu)
 
 
 class Unit:

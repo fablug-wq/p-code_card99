@@ -92,8 +92,9 @@ same output as the card (tests/test_compiler.py).
   offset in the GROM (seven), and packs the granules ("pieces": the two of a card
   GROM stay together when something runs across >x1000) into the five 8K
   chips. Blocks are read one at a time from their table entry, so they can
-  move. GROM >6000->600F is FinalGROM99's: byte 3 is `G` (GRAM mode). The
-  p-System's volume header moves (it reads byte 3 too).
+  move. GROM >6000->602F is the cartridge's own GPL header (see *Menu
+  entry*); its byte 3 is `G` (GRAM mode). The p-System's volume header
+  moves (it reads byte 3 too).
 - **Swapping (the pager).** The volume is 48K (36.5K without REALOPS and
   LONGOPS). Two 6K pieces take turns in one place of the GROM (the "slot"):
   card GROM 1 (the end of INITIALI, the start of GETCMD: the command line)
@@ -120,10 +121,32 @@ same output as the card (tests/test_compiler.py).
   for an `X *R1` table). Words of code the trace does not reach are moved
   when they look like ROM addresses. Missing one shows as a jump into
   >4000->5FFF (`harness/pchist.cjs`, `range` and `rangewp`).
-- **Boot**: menu "P-SYSTEM" → bank 0 >7FFA `CLR @>6004` → bank 2 >7FFE
+- **Menu entry: in the GROM, not in the ROM.** FinalGROM99's SD loader
+  (`avr/loader.c`) lists each .BIN file by its own header, and loads the G
+  file only when the selected entry comes from a G file (`loadImage`:
+  `*q == 'G'`, then the C file with the same name); the GRAM mode is byte 3
+  of that same file. An entry in the ROM header loads the ROM alone: the
+  p-System then reads no GROM and the screen stays blue (what the first
+  build did on a real TI). So the GROM has the GPL header and the one
+  program, "P-SYSTEM", whose GPL (>6020) is `CLR @>6000` (bank 0, also
+  after a reset from another bank), `DST >7FFA,@>8300`, `XML >F0` (BL to
+  the address in >8300); the ROM header has no program list
+  (tests/test_cartridge.py models the loader's choice).
+- **Boot**: menu "P-SYSTEM" → GROM >6020 → bank 0 >7FFA `CLR @>6004` → bank 2 >7FFE
   `JMP >7F10`: copies the low-memory code from a stream in bank 2 (the
   pager and TAB too), then the card's init at >2004 (its second copy at
   >2008 becomes `CLR @>6000`).
+- **FinalGROM99 vs js99er, checked in the CPLD (`vhdl/src/basic.vhdl`):**
+  a GRAM write goes to the address just set, then the address increments
+  (like js99er); the GROM address wraps inside the 8K chip (like js99er);
+  any write to >6000->7FFF selects bank (A7-A14) & mask (like js99er's
+  write-to-ROM banking); the cartridge answers every GROM base (like
+  js99er with one GROM base).
+- **APEDSK99** (32K + disk on an Arduino) maps its DSR RAM at >4000 whatever
+  the CRU base. The p-System's two CRU scans (interrupt list at >2060, DSR
+  names at >337E) take that: it boots with an always-on DSR
+  (harness/dsr_always.cjs, a test) and writes nothing to >4000->5FFF
+  (harness/dsrwrites.cjs).
 - **Not tested on a real TI yet.**
 
 ## Files

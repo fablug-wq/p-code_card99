@@ -15,9 +15,10 @@ python3 -m pcode99.build      # out/PCODEC.bin (ROM, 8 banks) + out/PCODEG.bin (
 For emulators (js99er, MAME): `out/PCODE.rpk`, ROM and GROM in one file
 (turn GRAM on in js99er's options).
 
-On the FinalGROM99's SD card: `PCODEC.bin` and `PCODEG.bin` (one image,
-ROM + GROM). The GROM file asks for GRAM mode (byte 3 = `G`): the cartridge
-swaps parts of the p-System into GRAM.
+On the FinalGROM99's SD card: `PCODEC.bin` and `PCODEG.bin`, in the same
+folder (one image, ROM + GROM). The menu shows one entry, `P-SYSTEM`, from
+the GROM file: picking it loads both files. The GROM file asks for GRAM
+mode (byte 3 = `G`): the cartridge swaps parts of the p-System into GRAM.
 
 `data/disks/` holds TI's p-System disks (Compiler, Editor/Filer,
 Assembler/Linker); tests/test_compiler.py compiles and runs a program from

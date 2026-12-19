@@ -6,7 +6,8 @@ ROM (write-to-ROM banking, >6000 + 2 * bank):
              moved too, the pager and TAB (copied to >3E00->3FFF)
   bank 3     the GROM address translation for bank 0's code
   bank 4, 5  the two GROM pieces that take turns in the slot (layout.Swap)
-GROM >6000->FFFF: the OS: volume (layout.py). The p-System keeps the card's
+GROM >6000->FFFF: a GPL header with the menu entry (gpl_menu: FinalGROM99
+loads a G file only for an entry of its own), then the OS: volume (layout.py). The p-System keeps the card's
 GROM addresses (gaps included: segment offsets and long jumps count them);
 the ROM translates each address it writes to the GROM port (patch_xlat),
 and the pager copies a swapped-out piece into GRAM when TAB says 0.
@@ -262,12 +263,32 @@ def patch_boot(bank2, init_ret):
 
 
 def patch_menu(b0):
-    """A program list in the cartridge header: "P-SYSTEM" starts at ENTRY."""
-    entry = 0x7FEC
-    data = asm([0x0000, ENTRY]) + bytes([8]) + b"P-SYSTEM"
-    b0[entry - 0x6000:entry - 0x6000 + len(data)] = data
-    w16(b0, 0x0006, entry)
+    """The ROM's start address. The menu entry is in the GROM (gpl_menu):
+    FinalGROM99 loads the GROM file only for an entry of the G file, so the
+    ROM header lists nothing (it would be a second, ROM-only entry)."""
+    w16(b0, 0x0006, 0)
     put(b0, ENTRY, [0x04E0, 0x6000 + 2 * DATA_BANK])  # CLR @>6004
+
+
+# GPL at GROM >6020: CLR @>6000 (ROM bank 0, also after a reset from another
+# bank), DST >7FFA,@>8300, XML >F0 (BL to the address in >8300: ENTRY).
+GPL_START = 0x6020
+GPL_STUB = bytes([0x86, 0x8F, 0xDD, 0x00,
+                  0xBF, 0x00, ENTRY >> 8, ENTRY & 0xFF,
+                  0x0F, 0xF0])
+
+
+def gpl_menu(img):
+    """GROM >6000: a GPL header (byte 3 'G': FinalGROM99's GRAM mode, which
+    the pager needs) with one program, "P-SYSTEM", that starts the ROM."""
+    head = bytes([0xAA, 0x01, 0x00, ord("G"), 0, 0, 0x60, 0x10]) + bytes(8)
+    entry = asm([0x0000, GPL_START]) + bytes([8]) + b"P-SYSTEM"
+    data = head + entry + bytes(GPL_START - 0x6000 - len(head) - len(entry)) + GPL_STUB
+    assert len(data) <= layout.HEADER and not any(img[:layout.HEADER][4:])
+    img[:len(data)] = data
+    # No other GROM chip may look like a GPL header to the console or FinalGROM99.
+    for c in range(1, layout.N_CHIPS):
+        assert img[c * layout.CHIP] != 0xAA
 
 
 def patch_ram(ram):
@@ -352,6 +373,8 @@ def build_rom(rom, grom, tab, sv):
         banks.append(bytearray(data) + bytearray(0x2000 - len(data)))
     while len(banks) < N_BANKS:
         banks.append(bytearray(0x2000))
+    for b in banks:   # no ROM menu entry in any bank (see patch_menu)
+        assert b[0] != 0xAA or b[6:8] == b"\0\0"
     return b"".join(bytes(b) for b in banks), moves
 
 
@@ -361,7 +384,9 @@ def build_grom(grom, drop=()):
     """The OS: volume rearranged in 40K (layout.py), some segments left out,
     some swapped. -> (GROM image, TAB, Swap)."""
     img, tab, us, ps, at, sv = layout.build(grom, drop)
-    return img, tab, sv
+    img = bytearray(img)
+    gpl_menu(img)
+    return bytes(img), tab, sv
 
 
 LAYOUT = """<?xml version="1.0" encoding="utf-8"?>

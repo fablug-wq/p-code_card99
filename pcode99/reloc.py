@@ -78,7 +78,8 @@ KEEP_DATA = {
 
 def load_exec(path):
     ex = {"b0": set(), "b1": set(), RAM: set()}
-    t = json.load(open(path))
+    with open(path) as f:
+        t = json.load(f)
     for x in t["exec"]:
         bk, a = x.split(":")
         ex["b%d" % int(bk)].add(int(a, 16))
