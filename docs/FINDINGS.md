@@ -146,7 +146,12 @@ same output as the card (tests/test_compiler.py).
   the CRU base. The p-System's two CRU scans (interrupt list at >2060, DSR
   names at >337E) take that: it boots with an always-on DSR
   (harness/dsr_always.cjs, a test) and writes nothing to >4000->5FFF
-  (harness/dsrwrites.cjs).
+  (harness/dsrwrites.cjs). `harness/apedsk99.cjs` is APEDSK99 itself: its
+  DSR (APEDSK99.DSR, not in this repository) and the Arduino's FD1771 side
+  ported from APEDSK99_012s; tests/test_apedsk99.py boots from it and writes
+  a file with the Editor. On a DSK with APEDSK99's protect tab (VIB byte >10
+  = 'P', `CALL PDSK`) the Editor says "ERROR: Writing out the file"
+  (`CALL UDSK(n)` in TI BASIC takes the tab off).
 - **Not tested on a real TI yet.**
 
 ## Files
