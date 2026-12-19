@@ -1,14 +1,15 @@
-"""Build the P-Code cartridge for FinalGROM99: banked ROM + 40K GROM.
+"""Build the P-Code cartridge for FinalGROM99: banked ROM + 40K GROM (GRAM).
 
 ROM (write-to-ROM banking, >6000 + 2 * bank):
   bank 0, 1  the card's two ROM banks, moved from >4000 to >6000
-  bank 2     the low-memory code the card copied from GROM >E804, moved too,
-             with the copy loop at the same addresses as in bank 0
+  bank 2     the boot: the low-memory code the card copied from GROM >E804,
+             moved too, the pager and TAB (copied to >3E00->3FFF)
   bank 3     the GROM address translation for bank 0's code
-GROM >6000->FFFF: the OS: volume without the 6K GROM gaps (volume.py). The
-p-System keeps the card's GROM addresses (gaps included: segment offsets and
-long jumps count them); the ROM translates each address it writes to the
-GROM port (patch_xlat).
+  bank 4, 5  the two GROM pieces that take turns in the slot (layout.Swap)
+GROM >6000->FFFF: the OS: volume (layout.py). The p-System keeps the card's
+GROM addresses (gaps included: segment offsets and long jumps count them);
+the ROM translates each address it writes to the GROM port (patch_xlat),
+and the pager copies a swapped-out piece into GRAM when TAB says 0.
 
   python3 -m pcode99.build [--drop SEGMENT] [--out DIR]
 """
@@ -35,14 +36,25 @@ def asm(words):
 # ---------------------------------------------------------------- ROM
 
 # Addresses in the cartridge ROM (the card's >4000 + >2000).
-T0 = 0x3532              # RAM word (freed in the bank switch routines): R2 saved
-TAB = 0x6038             # common area: GROM delta for each 4K of virtual address
-XA2, XB2, INIT_RET = 0x6058, 0x606E, 0x6088
+T0 = 0x3536              # RAM word (freed in the bank switch routines): R2 saved
+COMMON = 0x6038          # common area: the card's power-up code, free (>6038->6093)
 BOOT2 = 0x7F10           # bank 2: the boot
 ENTRY = 0x7FFA           # bank 0: the menu's start address
 GLUE1 = 0x7BD2           # bank 1: free (the cassette driver's code)
 GLUE3 = 0x7000           # bank 3
 XLAT_BANK = 3
+SWAP_BANK = 4            # banks 4, 5...: the swapped GROM pieces (the pager)
+N_BANKS = 8
+
+# The pager, in low memory the p-System leaves free (>390C->3FFF).
+PAGEV = 0x3E00           # BLWP vector
+CUR = 0x3E04             # descriptor of the piece in the slot
+TABR = 0x3E20            # GROM delta for each 4K of virtual address (0: not here)
+GP = 0x3E40              # per granule: its piece's descriptor (0: never swapped)
+DESC = 0x3E60            # descriptors, 8 words each
+PWS = 0x3EA0             # the pager's workspace
+PAGER = 0x3EC0           # its code
+RAM_END = 0x4000
 
 
 def o(a):
@@ -69,7 +81,8 @@ def B(a):
 
 # Translation of a virtual GROM address (the card's layout, with the 6K
 # gaps) in register v to the cartridge's GROM: v + TAB[v >> 12], R2 as the
-# scratch register (saved in T0).
+# scratch register (saved in T0). TAB 0: the granule is not in the GROM
+# now: BLWP to the pager (which copies it in from ROM), then once more.
 def xl_head(v):
     return [0xC802, T0,               # MOV  R2,@T0
             0xC080 | v,               # MOV  Rv,R2
@@ -77,10 +90,21 @@ def xl_head(v):
             0xA082]                   # A    R2,R2
 
 
-def xl_tail(v, port_write):
-    return [0xC0A2, TAB,              # MOV  @TAB(R2),R2
-            0xA080 | v] + port_write + [  # A Rv,R2; write R2 (high, low)
-            0xC0A0, T0]               # MOV  @T0,R2
+def glue(img, addr, v, port_write, post, retry, pre=()):
+    """pre + the translation of Rv + post, then the pager call for a TAB 0
+    (BLWP @PAGEV / DATA 2*v / B @retry: retry sets R2 from Rv again)."""
+    words = list(pre) + [0xC0A2, TABR, None, 0xA080 | v] + port_write + [0xC0A0, T0] + list(post)
+    j = words.index(None)
+    stub = addr + 2 * len(words)
+    words[j] = jump(0x1300, addr + 2 * j, stub)       # JEQ stub
+    words += [0x0420, PAGEV, 2 * v] + B(retry)
+    return put(img, addr, words)
+
+
+def jump(op, at, target):
+    d = (target - (at + 2)) // 2
+    assert -128 <= d <= 127, (hex(at), hex(target))
+    return op | (d & 0xFF)
 
 
 def at_r13():                         # MOVB R2,@>0402(R13), twice
@@ -95,21 +119,23 @@ def at_r5():                          # MOVB R2,*R5, twice
     return [0xD542, 0x06C2, 0xD542]
 
 
-def patch_xlat(b0, b1, b3, tab):
+def patch_xlat(b0, b1, b3):
     """Every place where the card's code writes a GROM address goes through
-    the translation: the p-System keeps the addresses of the card's GROMs."""
+    the translation: the p-System keeps the addresses of the card's GROMs.
+    -> the address of INIT_RET (common area)."""
     for img in (b0, b1):
-        put(img, TAB, tab)
-        # In-place p-code, IC in R8 (>4158 in the card), back with RT
-        put(img, 0x6158, xl_head(8) + B(XA2),
+        # In-place p-code, IC in R8 (>4158 in the card), back with RT;
+        # in-place word read, address in R1 (>4190), on at >619C.
+        xa2 = COMMON
+        xb2 = glue(img, xa2, 8, at_r13(), [0x045B], 0x615C)
+        init_ret = glue(img, xb2, 1, at_r13(), B(0x619C), 0x6194, pre=[0xA082])
+        put(img, 0x6158, xl_head(8) + B(xa2),
             [0xDB48, 0x0402, 0x1000, 0xDB60, 0x8391, 0x0402, 0x045B])
-        put(img, XA2, xl_tail(8, at_r13()) + [0x045B])
-        # In-place word read, address in R1 (>4190), on at >619C
-        put(img, 0x6190, xl_head(1)[:4] + B(XB2),
+        put(img, 0x6190, xl_head(1)[:4] + B(xb2),
             [0xDB41, 0x0402, 0x1000, 0xDB60, 0x8383, 0x0402])
-        put(img, XB2, [0xA082] + xl_tail(1, at_r13()) + B(0x619C))
-        put(img, INIT_RET, [0x020C, 0x8300, 0x045C])     # LI R12,>8300; B *R12
-        nops(img, INIT_RET + 6, 0x6094)
+        end = put(img, init_ret, [0x020C, 0x8300, 0x045C])     # LI R12,>8300; B *R12
+        assert end <= 0x6094, hex(end)
+        nops(img, end, 0x6094)
         # Volume header and block table reads, R4 to the port in R1 (>4F70):
         # through bank 3, back to bank 0 (only bank 0 runs it).
         put(img, 0x6F70, [0xC802, T0, 0x04E0, 0x6000 + 2 * XLAT_BANK, 0x1009, 0x1000],
@@ -118,20 +144,86 @@ def patch_xlat(b0, b1, b3, tab):
     b3[0:0x1000] = b0[0:0x1000]
     g = GLUE3
     gd = g
-    g = put(b3, g, xl_head(4)[2:] + xl_tail(4, at_r1()) + B(0x6F74))
+    g = glue(b3, g, 4, at_r1(), B(0x6F74), gd, pre=xl_head(4)[2:])
     put(b3, 0x6F74, [0x04E0, 0x6000] + B(gd))            # CLR @>6000 (back) / entry
     # Block reads (>5094 path, bank 0 >50B2): R4 to the port in R1, B *R6
     gc = g
-    g = put(b3, g, xl_head(4)[2:] + xl_tail(4, at_r1()) + B(0x70B6))
+    g = glue(b3, g, 4, at_r1(), B(0x70B6), gc, pre=xl_head(4)[2:])
     put(b0, 0x70B2, [0xC802, T0, 0x04E0, 0x6000 + 2 * XLAT_BANK, 0x0456, 0x1000],
         [0xD844, 0x0402, 0x1000, 0xD860, 0x8389, 0x0402, 0x0456])
     put(b3, 0x70B6, [0x04E0, 0x6000] + B(gc))
+    assert g <= 0x70B6 or g > 0x70BE
     # Bank 1: block reads and the volume table, R6 to *R5.
     g = GLUE1
     for site in (0x784A, 0x7864, 0x797E, 0x7998, 0x79B4):
         put(b1, site, B(g) + [0x1000, 0x1000], [0xD546, 0x06C6, 0xD546, 0x06C6])
-        g = put(b1, g, xl_head(6) + xl_tail(6, at_r5()) + B(site + 8))
+        g = glue(b1, g, 6, at_r5(), B(site + 8), g + 4, pre=xl_head(6))
     assert g <= 0x7F5C
+    return init_ret
+
+
+def pager(sig, sv):
+    """The pager (RAM >3E00->3FFF, copied at boot): BLWP @PAGEV / DATA 2*v
+    from a translation that found TAB 0. Takes the piece in the slot out of
+    TAB, copies the piece of v's granule from its ROM bank into the slot
+    (GRAM), puts it in TAB and returns to the bank it was called from
+    (told by the word at sig[0]: sig[1] in bank 0, sig[2] in bank 1, else
+    bank 3). -> {address: words} for low memory."""
+    sa, v0, v1 = sig
+    code = [
+        0xC07E,                  # MOV  *R14+,R1    2*v
+        0xA04D,                  # A    R13,R1
+        0xC051,                  # MOV  *R1,R1      v
+        0x09C1,                  # SRL  R1,12
+        0xA041,                  # A    R1,R1
+        0xC0A1, GP,              # MOV  @GP(R1),R2  its descriptor
+        0x1601,                  # JNE  +1
+        0x10FF,                  # JMP  $           (never: no piece)
+        0xC282,                  # MOV  R2,R10
+        0xC0E0, CUR,             # MOV  @CUR,R3     out of TAB
+        0xC123, 8,               # MOV  @8(R3),R4
+        0x04E4, TABR,            # CLR  @TABR(R4)
+        0xC123, 12,              # MOV  @12(R3),R4
+        0x04E4, TABR,            # CLR  @TABR(R4)
+        0xC020, sa,              # MOV  @sig,R0     the caller's bank
+        0x0209, 0x6000,          # LI   R9,>6000
+        0x0280, v0,              # CI   R0,v0
+        0x1307,                  # JEQ  ok
+        0x0209, 0x6002,          # LI   R9,>6002
+        0x0280, v1,              # CI   R0,v1
+        0x1302,                  # JEQ  ok
+        0x0209, 0x6000 + 2 * XLAT_BANK,   # LI R9,>6006
+        0xC0F2,                  # ok: MOV *R2+,R3  bank
+        0xC132,                  # MOV  *R2+,R4     ROM address
+        0xC172,                  # MOV  *R2+,R5     bytes
+        0xC1B2,                  # MOV  *R2+,R6     GROM address
+        0x0207, 0x9C02,          # LI   R7,>9C02
+        0xD5C6, 0x06C6, 0xD5C6,  # MOVB R6,*R7 / SWPB R6 / MOVB R6,*R7
+        0x04D3,                  # CLR  *R3         the piece's bank
+        0x0208, 0x9C00,          # LI   R8,>9C00
+        0xD634,                  # L: MOVB *R4+,*R8
+        0x0605,                  # DEC  R5
+        0x16FD,                  # JNE  L
+        0x04D9,                  # CLR  *R9         back
+        0xC132,                  # MOV  *R2+,R4     into TAB
+        0xC932, TABR,            # MOV  *R2+,@TABR(R4)
+        0xC132,                  # MOV  *R2+,R4
+        0xC932, TABR,            # MOV  *R2+,@TABR(R4)
+        0xC80A, CUR,             # MOV  R10,@CUR
+        0x0380]                  # RTWP
+    assert PAGER + 2 * len(code) <= RAM_END
+    desc = []
+    gp = [0] * 16
+    for k, tabs in enumerate(sv.tabs):
+        gs = sorted(tabs)
+        gs = (gs + gs)[:2]
+        d = DESC + 16 * k
+        for g in gs:
+            gp[g] = d
+        desc += [0x6000 + 2 * (SWAP_BANK + k), 0x6000, len(sv.data[k]), 0x6000 + sv.at,
+                 2 * gs[0], tabs[gs[0]], 2 * gs[1], tabs[gs[1]]]
+    assert DESC + 2 * len(desc) <= PWS
+    return {PAGEV: [PWS, PAGER, DESC], GP: gp, DESC: desc, PAGER: code}
 
 
 def patch_cassette(b1):
@@ -144,7 +236,7 @@ def patch_cassette(b1):
         w16(b1, o(a), 0)
 
 
-def patch_boot(bank2, nblocks):
+def patch_boot(bank2, init_ret):
     """Bank 2: the boot, from the menu (bank 0 >7FFA: CLR @>6004, then bank 2
     >7FFE: JMP BOOT2). Copies the low-memory code (the stream), then the
     card's init (>2004), which switches back to bank 0 (patched >2008) and
@@ -162,7 +254,7 @@ def patch_boot(bank2, nblocks):
         0x16FD,                  #    JNE  L2
         0x10F9,                  #    JMP  L
         0x04C3,                  # done: CLR R3
-        0x020B, INIT_RET,        # LI   R11,INIT_RET
+        0x020B, init_ret,        # LI   R11,INIT_RET
         0x0460, 0x2004])         # B    @>2004
     put(bank2, 0x7FFE, [0x1000 | ((BOOT2 - 0x8000) // 2 & 0xFF)])
 
@@ -187,18 +279,28 @@ def patch_ram(ram):
     # The init's second copy (BL @>6070): back to bank 0 instead.
     assert ram[r(0x2008):r(0x200C)] == asm([0x06A0, 0x6070])
     ram[r(0x2008):r(0x200C)] = asm([0x04E0, 0x6000])
-    # Bank switch: CRU >1F80 bit 0 -> write to >6002 / >6000 (>3540 is an
-    # entry too). >3532 (T0) is free.
+    # Bank switch: CRU >1F80 bit 0 -> write to >6002 / >6000. Like the card's,
+    # >352C and >353C keep R12 in >29A4, and >3540 (an entry too) takes it
+    # back from there. >3536 (T0) is free.
     assert ram[r(0x352C):r(0x352E)] == b"\xC8\x0C"
     ram[r(0x352C):r(0x354C)] = asm([
-        0x04E0, 0x6002, 0x045B,                 # >352C CLR @>6002; RT
-        0, 0, 0, 0, 0,                          # >3532 free (T0)
-        0x04E0, 0x6000,                         # >353C CLR @>6000
-        0x04E0, 0x6000, 0x045B,                 # >3540 CLR @>6000; RT
-        0, 0, 0])                               # >3546 free
+        0xC80C, 0x29A4, 0x04E0, 0x6002, 0x045B,  # >352C MOV R12,@>29A4; CLR @>6002; RT
+        0, 0, 0,                                 # >3536 free (T0)
+        0xC80C, 0x29A4,                          # >353C MOV R12,@>29A4
+        0x04E0, 0x6000, 0xC320, 0x29A4, 0x045B,  # >3540 CLR @>6000; MOV @>29A4,R12; RT
+        0])
 
 
-def build_rom(rom, grom, tab):
+def signature(banks):
+    """A ROM address whose word tells bank 0, bank 1 and bank 3 apart."""
+    for a in range(0x7000, 0x8000, 2):
+        w = [struct.unpack(">H", bytes(b[o(a):o(a) + 2]))[0] for b in banks]
+        if len(set(w)) == 3:
+            return a, w[0], w[1]
+    raise SystemExit("no signature word")
+
+
+def build_rom(rom, grom, tab, sv):
     b0, b1 = (bytearray(x) for x in extract.banks(rom))
     ram = bootcode.ram_image(grom)
     images = reloc.Images(b0, b1, ram)
@@ -223,42 +325,55 @@ def build_rom(rom, grom, tab):
         w16(img, 0x0004, 0)
     bank2, b3 = bytearray(0x2000), bytearray(0x2000)
     patch_cassette(b1)
-    patch_xlat(b0, b1, b3, tab)
+    init_ret = patch_xlat(b0, b1, b3)
     assert b0[:0x1000] == b1[:0x1000]
     patch_menu(b0)
     patch_ram(ram)
     stream = bytearray()
     blocks = bootcode.blocks(grom)
     for addr, data in blocks:
+        assert addr + len(data) <= 0x390C
         data = bytes(ram[addr - 0x2000:addr - 0x2000 + len(data)])
         stream += asm([addr, len(data) // 2]) + data
+    # the pager and the TAB
+    low = pager(signature((b0, b1, b3)), sv)
+    low[TABR] = tab
+    for addr in sorted(low):
+        stream += asm([addr, len(low[addr])] + low[addr])
     stream += asm([0])
     bank2[STREAM - 0x6000:STREAM - 0x6000 + len(stream)] = stream
     assert STREAM - 0x6000 + len(stream) <= o(BOOT2)
-    patch_boot(bank2, len(blocks))
-    return bytes(b0) + bytes(b1) + bytes(bank2) + bytes(b3), moves
+    patch_boot(bank2, init_ret)
+    banks = [b0, b1, bank2, b3]
+    for k, data in enumerate(sv.data):
+        assert len(banks) == SWAP_BANK + k and len(data) <= 0x2000
+        banks.append(bytearray(data) + bytearray(0x2000 - len(data)))
+    while len(banks) < N_BANKS:
+        banks.append(bytearray(0x2000))
+    return b"".join(bytes(b) for b in banks), moves
 
 
 # ---------------------------------------------------------------- GROM
 
-def build_grom(grom, drop=("REALOPS", "LONGOPS")):
-    """The OS: volume rearranged in 40K (layout.py), some segments left out.
-    -> (GROM image, TAB)."""
-    img, tab, us, ps, at = layout.build(grom, drop)
-    return img, tab
+def build_grom(grom, drop=()):
+    """The OS: volume rearranged in 40K (layout.py), some segments left out,
+    some swapped. -> (GROM image, TAB, Swap)."""
+    img, tab, us, ps, at, sv = layout.build(grom, drop)
+    return img, tab, sv
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--drop", default="REALOPS,LONGOPS")
+    ap.add_argument("--drop", default="")
     ap.add_argument("--out", default=os.path.join(ROOT, "out"))
     args = ap.parse_args(argv)
     rom, grom = extract.extract(paths.pcode_ts())
-    cgrom, tab = build_grom(grom, tuple(x for x in args.drop.split(",") if x))
-    crom, moves = build_rom(rom, grom, tab)
+    cgrom, tab, sv = build_grom(grom, tuple(x for x in args.drop.split(",") if x))
+    crom, moves = build_rom(rom, grom, tab, sv)
     os.makedirs(args.out, exist_ok=True)
     for name, data in (("PCODE8.bin", crom), ("PCODEC.bin", crom), ("PCODEG.bin", cgrom)):
-        open(os.path.join(args.out, name), "wb").write(data)
+        with open(os.path.join(args.out, name), "wb") as f:
+            f.write(data)
     print("ROM %d bytes (%d words moved), GROM %d bytes" % (len(crom), len(moves), len(cgrom)))
 
 

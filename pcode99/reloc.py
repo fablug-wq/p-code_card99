@@ -35,6 +35,10 @@ MOVE_IMM = {
     ("b0", 0x4BF6), ("b0", 0x4C02), ("b0", 0x4C9C), ("b0", 0x4CC0),
     ("b0", 0x5018), ("b0", 0x52E8), ("b0", 0x52F6), ("b0", 0x533E),
     ("b0", 0x5AC2), ("b0", 0x5D56),
+    # return addresses of code the trace did not run (the compiler runs it)
+    ("b0", 0x4BD6), ("b0", 0x4CD4), ("b0", 0x4D12), ("b0", 0x4D1A), ("b0", 0x50D8),
+    ("b0", 0x5D7A), ("b0", 0x5DA8), ("b0", 0x5DBC), ("b0", 0x5DC4), ("b0", 0x5EF4),
+    ("b0", 0x5EDE),          # AI R1,>5146: R1 -> a JNE/JEQ/... table, run by X *R1 (>52C4)
     ("b1", 0x4232), ("b1", 0x480E), ("b1", 0x5330), ("b1", 0x53A2),
     ("b1", 0x53CE),
 }
@@ -42,7 +46,7 @@ MOVE_IMM = {
 # Tables of addresses (image, first, last word address): every word in
 # >4000->5FFF moves.
 TABLES = [
-    (RAM, 0x2C68, 0x2C8C, "code"),   # addresses of routines
+    (RAM, 0x2C68, 0x2C8C, "bios"),   # unit drivers (read/write...): bank 1
     (RAM, 0x2DB2, 0x2FB0, "desc"),   # p-code opcode dispatch table
     (RAM, 0x2FB2, 0x2FFC, "code"),   # BIOS jump table (ROM >4DA8: B *R2)
 ]
@@ -53,6 +57,9 @@ TABLES = [
 # not run in the trace, and a vector.
 MOVE_DATA = {(RAM, a) for a in (0x2176, 0x2AB0, 0x34C6, 0x34F0, 0x34FE, 0x3504,
                                 0x3508, 0x350E, 0x3556, 0x3564)}
+# A jump table in bank 1 (MOV @>5F8C(R4),R4 / B *R4): its first two words
+# were traced as instructions (the code they point to runs right after).
+MOVE_DATA |= {("b1", 0x5F8C), ("b1", 0x5F8E)}
 
 # Text in the RAM code: the p-System's messages and the Pascal reserved
 # words (>308E->3249). Never moved.
@@ -111,10 +118,11 @@ def code_targets(images):
     out = []
     for (name, a), v in table_words(images).items():
         if ROM_LO <= v < ROM_HI:
-            if table_kind(name, a) == "desc":
+            kind = table_kind(name, a)
+            if kind == "desc":
                 out.append((v + 2, v))
             else:
-                out.append((v, None))
+                out.append((v, "b1" if kind == "bios" else None))
     return out
 
 
@@ -129,7 +137,12 @@ def trace_all(images, ex):
         hi = 0x3580 if name == RAM else None
         codes[name] = d.trace(images.img[name], images.base[name], sorted(seeds[name]), limit=hi)
     descs = set()
-    for v, desc in sorted(code_targets(images)):
+    for v, desc in sorted(code_targets(images), key=lambda t: (t[0], str(t[1]))):
+        if desc == "b1":                 # the unit drivers run in bank 1
+            extra = d.trace(images.img["b1"], 0x4000, [v])
+            for a, ins in extra.items():
+                codes["b1"].setdefault(a, ins)
+            continue
         ran = [bk for bk in ("b0", "b1") if v in ex[bk]]
         # The PME dispatches in bank 0; the other tables: where it decodes.
         banks = ran or (["b0"] if desc is not None else ["b0", "b1"])

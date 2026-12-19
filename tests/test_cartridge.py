@@ -26,12 +26,22 @@ class Layout(unittest.TestCase):
 
     def test_units_stay_in_one_chip(self):
         rom, grom = extract.extract(paths.pcode_ts())
-        img, tab, us, ps, at = layout.build(grom)
+        img, tab, us, ps, at, sv = layout.build(grom)
         self.assertEqual(len(img), 0xA000)
-        self.assertEqual(img[0], 0xFA)                   # the volume header at >6000
+        self.assertNotEqual(img[0], 0xAA)                # no GPL header for the console
+        self.assertEqual(img[3], ord("G"))               # FinalGROM99: GRAM mode
         for i, (gs, lo, hi) in enumerate(ps):
             p = at[i]
             self.assertEqual(p // 0x2000, (p + hi - lo - 1) // 0x2000, (gs, hex(lo)))
+            self.assertGreaterEqual(p, layout.HEADER)
+        # the swapped pieces: one slot, out of TAB but the first
+        self.assertEqual(len(sv.idx), 2)
+        self.assertEqual(sv.at // 0x2000, (sv.at + sv.size - 1) // 0x2000)
+        for k, i in enumerate(sv.idx):
+            for g in ps[i][0]:
+                self.assertEqual(tab[g] != 0, k == 0, g)
+        for g, v in enumerate(tab):                      # 0 means "swapped out" only
+            self.assertTrue(v != 0 or any(g in ps[i][0] for i in sv.idx[1:]), g)
         for u in us:                                     # each part in one granule group
             spans = [(u.at, u.at + (u.head or len(u.data)))]
             if u.head is not None:
@@ -65,7 +75,8 @@ class Cartridge(unittest.TestCase):
 
     def test_boots_to_command_line(self):
         out = self.tmp.name
-        with Machine(os.path.join(out, "PCODE8.bin"), grom=os.path.join(out, "PCODEG.bin")) as m:
+        with Machine(os.path.join(out, "PCODE8.bin"), grom=os.path.join(out, "PCODEG.bin"),
+                     cards=[(os.path.join(ROOT, "harness", "gram.cjs"), {})]) as m:
             text = self.boot(m)
             self.assertIn("U.C.S.D.  p-System  IV.0", "\n".join(text))
             m.type("X")                                  # eXecute: asks for a file

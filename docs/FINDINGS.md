@@ -64,9 +64,13 @@ ti99-headless as an external card (`harness/pcode_card.cjs`), traced with
 
 ## The FinalGROM99 cartridge (branch `finalgrom99`)
 
-`python3 -m pcode99.build` writes `out/PCODE8.bin` (32K ROM, 4 banks) and
-`out/PCODEG.bin` (40K GROM >6000->FFFF). It boots to `Command: E(dit, R(un`
-like the card (tests/test_cartridge.py), without REALOPS and LONGOPS.
+`python3 -m pcode99.build` writes `out/PCODEC.bin` (64K ROM, 8 banks; the
+same file as `PCODE8.bin` for ti99-headless) and `out/PCODEG.bin` (40K GROM
+>6000->FFFF, GRAM mode). The whole OS: volume is there, REALOPS and LONGOPS
+included: it boots to `Command: E(dit, R(un` like the card
+(tests/test_cartridge.py), and the p-System's own compiler, from its disk,
+compiles and runs a program with REAL, INTEGER[20] and strings with the
+same output as the card (tests/test_compiler.py).
 
 - **The gaps cannot be closed in the p-code.** Segment offsets (procedure
   dictionary, constant pool) count the 6K gaps, and so do the long jumps
@@ -75,28 +79,52 @@ like the card (tests/test_cartridge.py), without REALOPS and LONGOPS.
 - **Virtual GROM addresses.** The p-System keeps the card's addresses
   (block table, mask >17FE / step >0802, base 0). The ROM translates every
   address it writes to the GROM port: `physical = v + TAB[v >> 12]`, 16
-  words at >6038. The sites (card addresses): >4158 (IC, R8), >4190 (word
-  read, R1), >4F70 and >50B2 (R4, port in R1: through bank 3), bank 1
+  words in RAM (>3E20). The sites (card addresses): >4158 (IC, R8), >4190
+  (word read, R1), >4F70 and >50B2 (R4, port in R1: through bank 3), bank 1
   >584A, >5864, >597E, >5998, >59B4 (block reads and the block table, R6).
-  R2 is the scratch register, saved in RAM >3532 (freed in the bank switch
+  R2 is the scratch register, saved in RAM >3536 (freed in the bank switch
   routines; the p-System never takes a real interrupt, it polls).
 - **8K wrap.** A GROM's address counter wraps inside its 8K chip, so what
   is read in sequence must not cross a cartridge chip boundary. `layout.py`
   cuts the virtual space into 4K granules (A = >x000->x0FFF, B = >x1000->
   >x17FD of a card GROM), moves the segments that do not cross a gap so
-  that none crosses >x1000, keeps the seven that do cross one at their
-  offset in the GROM (GETCMD, FILEOPS: their GROM stays whole), and packs
-  the granules into the five 8K chips. Blocks are read one at a time from
-  their table entry, so they can move.
+  that none crosses >x1000, keeps the ones that do cross one at their
+  offset in the GROM (seven), and packs the granules ("pieces": the two of a card
+  GROM stay together when something runs across >x1000) into the five 8K
+  chips. Blocks are read one at a time from their table entry, so they can
+  move. GROM >6000->600F is FinalGROM99's: byte 3 is `G` (GRAM mode). The
+  p-System's volume header moves (it reads byte 3 too).
+- **Swapping (the pager).** The volume is 48K (36.5K without REALOPS and
+  LONGOPS). Two 6K pieces take turns in one place of the GROM (the "slot"):
+  card GROM 1 (the end of INITIALI, the start of GETCMD: the command line)
+  and card GROM 6 (the end of REALOPS, the start of LONGOPS); the other
+  parts of REALOPS and LONGOPS stay in the GROM. Both pieces are also in ROM
+  (banks 4 and 5). TAB is 0 for the granules of the piece that is out: each
+  translation tests for it (`JEQ`) and then calls the pager (`BLWP @>3E00`,
+  `DATA 2*v`), which takes the other piece out of TAB, copies the piece from
+  its ROM bank into the slot through the GROM write port (FinalGROM99's
+  GRAM), puts it into TAB and returns to the bank it was called from (a
+  signature word tells banks 0, 1 and 3 apart); the translation then runs
+  again. The pager and TAB live in the low memory that the p-System leaves
+  free (>390C->3FFF; >3E00->3FFF used), copied there at boot. A compile and
+  run of the test program swaps 4 times.
 - **ROM space**: the card's power-up/boot code (>6038->6093 common) holds
-  TAB and two glue routines; the cassette driver (bank 1 >5BC8->5F5C) is
-  replaced by "volume not on line" and holds the bank 1 glue; bank 3 holds
-  the bank 0 glue (entered and left at the same address with a different
-  instruction in each bank).
+  two glue routines; the cassette driver (bank 1 >5BC8->5F5C) is replaced by
+  "volume not on line" and holds the bank 1 glue; bank 3 holds the bank 0
+  glue (entered and left at the same address with a different instruction
+  in each bank).
+- **Relocation**: what the trace (data/exec.json: boot, Filer, Editor, a
+  compile and a run with REAL, long integers and strings on the real card)
+  runs is traced; the immediates that are ROM addresses are listed by hand
+  (reloc.MOVE_IMM, e.g. return addresses in `LI R11,...`, `AI R1,>5146`
+  for an `X *R1` table). Words of code the trace does not reach are moved
+  when they look like ROM addresses. Missing one shows as a jump into
+  >4000->5FFF (`harness/pchist.cjs`, `range` and `rangewp`).
 - **Boot**: menu "P-SYSTEM" → bank 0 >7FFA `CLR @>6004` → bank 2 >7FFE
-  `JMP >7F10`: copies the low-memory code from a stream in bank 2, then the
-  card's init at >2004 (its second copy at >2008 becomes `CLR @>6000`).
-- **Size**: without REALOPS and LONGOPS the volume is 36.5K of 40K.
+  `JMP >7F10`: copies the low-memory code from a stream in bank 2 (the
+  pager and TAB too), then the card's init at >2004 (its second copy at
+  >2008 becomes `CLR @>6000`).
+- **Not tested on a real TI yet.**
 
 ## Files
 
@@ -110,6 +138,10 @@ like the card (tests/test_cartridge.py), without REALOPS and LONGOPS.
 - `pcode99/reloc.py`, `pcode99/bootcode.py`, `pcode99/volume.py`,
   `pcode99/layout.py`, `pcode99/build.py` — the cartridge build.
 - `tests/test_cartridge.py` — the layout's invariants; the cartridge boots.
-- `harness/gromlog.cjs`, `harness/pchist.cjs`, `harness/cartwatch.cjs` —
-  debugging: GROM addresses set, PC history before an address, writes to
-  the cartridge space (bank switches).
+- `tests/test_compiler.py`, `pcode99/ucsd.py` — compile and run a program
+  from the p-System's disks (not in this repository: `data/disks/`).
+- `harness/gram.cjs` — turns on js99er's GRAM (FinalGROM99's GRAM mode).
+- `harness/gromlog.cjs`, `harness/gromall.cjs`, `harness/pchist.cjs`,
+  `harness/cartwatch.cjs`, `harness/memuse.cjs` — debugging: GROM
+  addresses set, PC history before an address, writes to the cartridge
+  space (bank switches), the RAM words used.

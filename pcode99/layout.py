@@ -28,6 +28,7 @@ CHIP = 0x2000                    # cartridge GROM chip
 N_CHIPS = 5                      # GROMs 3-7
 BASE = 0x6000
 FIXED_END = 0x34A                # header, block table, directory, block 6
+HEADER = 16                      # GROM >6000: FinalGROM99's header (not the p-System's)
 
 
 class Unit:
@@ -156,28 +157,48 @@ def pieces(used):
     return out
 
 
-def pack(ps, rng):
-    """Pieces into the cartridge's chips: {piece index: physical offset}."""
-    order = sorted(range(len(ps)), key=lambda i: -(ps[i][2] - ps[i][1]) + rng.random() * 600)
-    room = [0] * N_CHIPS
+def pack(ps, rng, swap=(), size=0):
+    """Pieces into the cartridge's chips: {piece index: physical offset}.
+    The pieces in swap share one place ("slot") of size bytes."""
+    items = [i for i in range(len(ps)) if i not in swap]
+    n_of = {i: ps[i][2] - ps[i][1] for i in items}
+    if swap:
+        items.append("slot")
+        n_of["slot"] = size
+    order = sorted(items, key=lambda i: -n_of[i] + rng.random() * 600)
+    room = [HEADER] + [0] * (N_CHIPS - 1)
     at = {}
-    first = [i for i in order if 0 in ps[i][0]][0]     # the header stays at >6000
-    order.remove(first)
-    at[first] = 0
-    room[0] = ps[first][2] - ps[first][1]
     for i in order:
-        n = ps[i][2] - ps[i][1]
+        n = n_of[i]
         best = [c for c in range(N_CHIPS) if room[c] + n <= CHIP]
         if not best:
             return None
         c = min(best, key=lambda c: CHIP - room[c] - n)
         at[i] = c * CHIP + room[c]
         room[c] += n
+    for i in swap:
+        at[i] = at.pop("slot")
+        at["slot"] = at[i]
     return at
 
 
-def build(grom, drop=("REALOPS", "LONGOPS"), seed=1, tries=20000):
-    """-> (40K GROM image, TAB: 16 words, units)."""
+class Swap:
+    """Pieces that take turns in one place of the cartridge's GROM (the
+    "slot"), copied there from ROM when the p-System needs them (the pager,
+    build.py). tab[g] = 0 for the granules of the pieces not in the slot."""
+    def __init__(self, ps, idx, at, tabs, data):
+        self.idx = idx                       # piece indexes; idx[0] in the slot first
+        self.at = at                         # slot: physical offset in the GROM image
+        self.size = max(ps[i][2] - ps[i][1] for i in idx)
+        self.tabs = tabs                     # per piece: {granule: TAB value}
+        self.data = data                     # per piece: its bytes
+
+
+SWAP = ((2, 3), (12, 13))    # INITIALI's end + GETCMD's start / REALOPS's end + LONGOPS's start
+
+
+def build(grom, drop=(), seed=1, tries=20000, swap=SWAP):
+    """-> (40K GROM image, TAB: 16 words, units, pieces, places, Swap or None)."""
     us, blocks, eov = units(grom, drop)
     rng = random.Random(seed)
     for _ in range(tries):
@@ -185,33 +206,37 @@ def build(grom, drop=("REALOPS", "LONGOPS"), seed=1, tries=20000):
         if used is None:
             continue
         ps = pieces(used)
-        at = pack(ps, rng)
-        if at is not None:
-            break
+        sw = [i for i, p in enumerate(ps) if p[0] in swap]
+        if swap and len(sw) != len(swap):
+            continue
+        sw.sort(key=lambda i: swap.index(ps[i][0]))
+        size = max([ps[i][2] - ps[i][1] for i in sw] or [0])
+        at = pack(ps, rng, sw, size)
+        if at is None:
+            continue
+        tab = [0x6000] * 16                  # (granules with nothing: any non-zero)
+        tabs = {}
+        for i, (gs, lo, hi) in enumerate(ps):
+            tabs[i] = {g: (BASE + at[i] - lo) & 0xFFFF for g in gs}
+        if any(v == 0 for t in tabs.values() for v in t.values()):
+            continue                         # 0 is the pager's "not here"
+        for i, t in tabs.items():
+            for g, v in t.items():
+                tab[g] = 0 if i in sw[1:] else v
+        break
     else:
         raise SystemExit("no layout fits in %d bytes" % (N_CHIPS * CHIP))
-    tab = [0] * 16
-    for i, (gs, lo, hi) in enumerate(ps):
-        for g in gs:
-            tab[g] = (BASE + at[i] - lo) & 0xFFFF
-    img = bytearray(N_CHIPS * CHIP)
-
-    def phys(v):
-        return (v + tab[v >> 12] - BASE) & 0xFFFF
-
+    # the units at their virtual addresses, then the pieces to their places
+    virt = bytearray(0x10000)
     for u in us:
         n = len(u.data)
         if u.head is None:
-            p = phys(u.at)
-            img[p:p + n] = u.data
+            virt[u.at:u.at + n] = u.data
         else:
-            p = phys(u.at)
-            img[p:p + u.head] = u.data[:u.head]
+            virt[u.at:u.at + u.head] = u.data[:u.head]
             nxt = ((u.at >> 13) + 1) * 0x2000
-            q = phys(nxt)
-            img[q:q + n - u.head] = u.data[u.head:]
-    # the block table, in the fixed part (virtual 0 = physical >6000)
-    fixed = phys(0)
+            virt[nxt:nxt + n - u.head] = u.data[u.head:]
+    # the block table, in the fixed part (virtual 0)
     newaddr = {}
     for u in us:
         for b, off in u.blocks:
@@ -220,5 +245,14 @@ def build(grom, drop=("REALOPS", "LONGOPS"), seed=1, tries=20000):
     newaddr[eov] = tailu.vaddr(len(tailu.data))
     for b in range(2, eov + 1):
         a = newaddr.get(b, 0) if b in blocks else 0
-        img[fixed + 2 * (b + 2):fixed + 2 * (b + 2) + 2] = struct.pack(">H", a)
-    return bytes(img), tab, us, ps, at
+        virt[2 * (b + 2):2 * (b + 2) + 2] = struct.pack(">H", a)
+    img = bytearray(N_CHIPS * CHIP)
+    img[3] = ord("G")                    # FinalGROM99: GRAM mode (the pager writes the slot)
+    for i, (gs, lo, hi) in enumerate(ps):
+        if i not in sw[1:]:
+            img[at[i]:at[i] + hi - lo] = virt[lo:hi]
+    sv = None
+    if sw:
+        sv = Swap(ps, sw, at["slot"], [tabs[i] for i in sw],
+                  [bytes(virt[ps[i][1]:ps[i][2]]) for i in sw])
+    return bytes(img), tab, us, ps, at, sv

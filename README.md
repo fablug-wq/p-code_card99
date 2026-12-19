@@ -2,14 +2,23 @@
 
 Turning the TI-99/4A P-Code card (UCSD p-System IV.0) into a cartridge.
 
-Status: prototype for FinalGROM99 (32K RAM needed). It boots to the
-p-System's command line in ti99-headless; REALOPS and LONGOPS (real and long
-integer arithmetic) are left out for now. `docs/FINDINGS.md` says how the
-card works and how the cartridge is built.
+Status: prototype for FinalGROM99 (32K RAM and a disk needed). In
+ti99-headless it boots to the p-System's command line, and the compiler on
+TI's p-System disk compiles and runs programs with REAL and long integers
+like the card does. Not tested on a real TI yet. `docs/FINDINGS.md` says how
+the card works and how the cartridge is built.
 
 ```
-python3 -m pcode99.build      # out/PCODE8.bin (ROM, 4 banks) + out/PCODEG.bin (GROM)
+python3 -m pcode99.build      # out/PCODEC.bin (ROM, 8 banks) + out/PCODEG.bin (GROM, GRAM mode)
 ```
+
+On the FinalGROM99's SD card: `PCODEC.bin` and `PCODEG.bin` (one image,
+ROM + GROM). The GROM file asks for GRAM mode (byte 3 = `G`): the cartridge
+swaps parts of the p-System into GRAM.
+
+tests/test_compiler.py needs TI's p-System disks (Compiler and
+Editor/Filer) in `data/disks/` (`COMPILER.DSK`, `EDT-FIL.DSK`) or in the
+folder named by `PCODE99_DISKS`; without them it is skipped.
 
 The card's ROM and GROM are not in this repository: they are read from
 js99er's `p-code-card.ts`, which ti99-headless carries.
