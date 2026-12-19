@@ -139,7 +139,7 @@ same output as the card (tests/test_compiler.py).
   `pcode99/layout.py`, `pcode99/build.py` — the cartridge build.
 - `tests/test_cartridge.py` — the layout's invariants; the cartridge boots.
 - `tests/test_compiler.py`, `pcode99/ucsd.py` — compile and run a program
-  from the p-System's disks (not in this repository: `data/disks/`).
+  from the p-System's disks (`data/disks/`).
 - `harness/gram.cjs` — turns on js99er's GRAM (FinalGROM99's GRAM mode).
 - `harness/gromlog.cjs`, `harness/gromall.cjs`, `harness/pchist.cjs`,
   `harness/cartwatch.cjs`, `harness/memuse.cjs` — debugging: GROM

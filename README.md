@@ -16,9 +16,9 @@ On the FinalGROM99's SD card: `PCODEC.bin` and `PCODEG.bin` (one image,
 ROM + GROM). The GROM file asks for GRAM mode (byte 3 = `G`): the cartridge
 swaps parts of the p-System into GRAM.
 
-tests/test_compiler.py needs TI's p-System disks (Compiler and
-Editor/Filer) in `data/disks/` (`COMPILER.DSK`, `EDT-FIL.DSK`) or in the
-folder named by `PCODE99_DISKS`; without them it is skipped.
+`data/disks/` holds TI's p-System disks (Compiler, Editor/Filer,
+Assembler/Linker); tests/test_compiler.py compiles and runs a program from
+them.
 
 The card's ROM and GROM are not in this repository: they are read from
 js99er's `p-code-card.ts`, which ti99-headless carries.

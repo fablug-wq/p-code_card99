@@ -3,9 +3,7 @@ integers (INTEGER[20]) and strings, compiled from disk and run, prints what
 it prints on the real card. The compiler uses REALOPS and LONGOPS, which the
 cartridge swaps into GRAM (the pager, pcode99/build.py).
 
-TI's p-System disks are not in this repository: put COMPILER.DSK (Compiler
-disk) and EDT-FIL.DSK (Editor/Filer disk) in data/disks/ or in the folder
-named by PCODE99_DISKS."""
+TI's p-System disks: data/disks/ (or the folder named by PCODE99_DISKS)."""
 import os
 import sys
 import tempfile
