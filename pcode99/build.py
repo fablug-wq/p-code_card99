@@ -6,13 +6,15 @@ ROM (write-to-ROM banking, >6000 + 2 * bank):
              moved too, the pager and TAB (copied to >3E00->3FFF)
   bank 3     the GROM address translation for bank 0's code
   bank 4, 5  the two GROM pieces that take turns in the slot (layout.Swap)
+  bank 6...  the p-System's disks, read-only units #10-#12 (romvol.py; not
+             with --no-disks); the ROM is padded to a power of 2 banks
 GROM >6000->FFFF: a GPL header with the menu entry (gpl_menu: FinalGROM99
 loads a G file only for an entry of its own), then the OS: volume (layout.py). The p-System keeps the card's
 GROM addresses (gaps included: segment offsets and long jumps count them);
 the ROM translates each address it writes to the GROM port (patch_xlat),
 and the pager copies a swapped-out piece into GRAM when TAB says 0.
 
-  python3 -m pcode99.build [--drop SEGMENT] [--out DIR]
+  python3 -m pcode99.build [--drop SEGMENT] [--out DIR] [--disks DIR | --no-disks]
 """
 import argparse
 import io
@@ -20,7 +22,7 @@ import os
 import struct
 import zipfile
 
-from . import bootcode, extract, layout, paths, reloc, volume
+from . import bootcode, extract, layout, paths, reloc, romvol, volume
 
 ROOT = paths.ROOT
 SHIFT = 0x2000
@@ -323,7 +325,7 @@ def signature(banks):
     raise SystemExit("no signature word")
 
 
-def build_rom(rom, grom, tab, sv):
+def build_rom(rom, grom, tab, sv, vols=()):
     b0, b1 = (bytearray(x) for x in extract.banks(rom))
     ram = bootcode.ram_image(grom)
     images = reloc.Images(b0, b1, ram)
@@ -352,6 +354,10 @@ def build_rom(rom, grom, tab, sv):
     assert b0[:0x1000] == b1[:0x1000]
     patch_menu(b0)
     patch_ram(ram)
+    if vols:
+        for site in romvol.SITES:           # the BIOS's DSR calls (bank 1)
+            put(b1, site, [0x0420, romvol.ROMV], [0x0420, romvol.DSR])
+        romvol.patch_units(ram)
     stream = bytearray()
     blocks = bootcode.blocks(grom)
     for addr, data in blocks:
@@ -361,6 +367,11 @@ def build_rom(rom, grom, tab, sv):
     # the pager and the TAB
     low = pager(signature((b0, b1, b3)), sv)
     low[TABR] = tab
+    first = SWAP_BANK + len(sv.data)        # the ROM volumes' first bank
+    if vols:
+        rv = romvol.low(first, [len(v) // romvol.SECTOR for v in vols])
+        assert not set(rv) & set(low) and max(rv) < PAGEV
+        low.update(rv)
     for addr in sorted(low):
         stream += asm([addr, len(low[addr])] + low[addr])
     stream += asm([0])
@@ -371,8 +382,10 @@ def build_rom(rom, grom, tab, sv):
     for k, data in enumerate(sv.data):
         assert len(banks) == SWAP_BANK + k and len(data) <= 0x2000
         banks.append(bytearray(data) + bytearray(0x2000 - len(data)))
-    while len(banks) < N_BANKS:
-        banks.append(bytearray(0x2000))
+    assert len(banks) == first
+    banks += romvol.banks(vols)
+    while len(banks) < N_BANKS or len(banks) & (len(banks) - 1):
+        banks.append(bytearray(0x2000))     # a power of 2 (FinalGROM99's mask)
     for b in banks:   # no ROM menu entry in any bank (see patch_menu)
         assert b[0] != 0xAA or b[6:8] == b"\0\0"
     return b"".join(bytes(b) for b in banks), moves
@@ -419,17 +432,22 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--drop", default="")
     ap.add_argument("--out", default=os.path.join(ROOT, "out"))
+    ap.add_argument("--disks", default=os.path.join(ROOT, "data", "disks"),
+                    help="folder with %s (ROM volumes #10-#12)" % ", ".join(romvol.DISKS))
+    ap.add_argument("--no-disks", action="store_true", help="no ROM volumes (64K ROM)")
     args = ap.parse_args(argv)
     rom, grom = extract.extract(paths.pcode_ts())
     cgrom, tab, sv = build_grom(grom, tuple(x for x in args.drop.split(",") if x))
-    crom, moves = build_rom(rom, grom, tab, sv)
+    vols = () if args.no_disks else romvol.volumes(args.disks)
+    crom, moves = build_rom(rom, grom, tab, sv, vols)
     os.makedirs(args.out, exist_ok=True)
     for name, data in (("PCODE8.bin", crom), ("PCODEC.bin", crom), ("PCODEG.bin", cgrom)):
         with open(os.path.join(args.out, name), "wb") as f:
             f.write(data)
     with open(os.path.join(args.out, "PCODE.rpk"), "wb") as f:
         f.write(rpk(crom, cgrom))
-    print("ROM %d bytes (%d words moved), GROM %d bytes" % (len(crom), len(moves), len(cgrom)))
+    print("ROM %d bytes (%d words moved, %d ROM volumes), GROM %d bytes"
+          % (len(crom), len(moves), len(vols), len(cgrom)))
 
 
 if __name__ == "__main__":

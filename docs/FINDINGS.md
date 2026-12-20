@@ -158,6 +158,31 @@ same output as the card (tests/test_compiler.py).
   (tests/test_assembler.py).
 - **Real TI** (FinalGROM99 + APEDSK99): boots to the command line, the
   Editor works.
+- **The disks in ROM** (`pcode99/romvol.py`). FinalGROM99 has 1 MB of SRAM,
+  128 banks of 8K; the GROM takes banks 123-127 and 120-122 are reserved, so
+  a ROM can have up to 120 banks (`vhdl/src/basic.vhdl`); the loader takes
+  files up to 1 MB and masks the bank number with a power of 2
+  (`avr/loader.c`). The three disks' used sectors (318, 216, 186: up to the
+  end of the last file) take banks 6-28: a 256K ROM.
+  The BIOS reads and writes a disk unit one 256-byte sector at a time
+  through the controller's DSR (sector I/O: drive >834C, read >834D, VDP
+  buffer >834E, sector >8350, error back in >8350), always with
+  `BLWP @>33F6` from bank 1 (card >56B0 init, >58A2 transfer); the data then
+  goes from the VDP buffer (>3F00) to where the p-System wants it (CPU RAM,
+  VDP or GRAM). Both calls go to a RAM routine (>3D00->3DDF, copied at
+  boot): drives 4-6 copy the sector from ROM into the VDP buffer, or answer
+  a write with >34 (ioresult 16, write protect); other drives call >33F6.
+  Units #10-#12 (drives 4-6) have no driver on the card (RAM >2C20 + 2 *
+  unit is 0, so the p-System never initializes them): they get the disk
+  units' record (>2C70). Units #15-#30 are GROM volumes (one per GROM
+  base) and the PME runs code in place from them (ROM >4F50: port table
+  >2CFA), so they are no place for ROM volumes. The p-System finds its
+  SYSTEM.* files on any on-line unit (tried with SYSTEM.EDITOR on #9 and
+  on #11). The ROM volumes are renamed (ROMCOMP, ROMEDIT, ROMASM): with
+  two volumes of the same name the root volume COMPILR: was the one in ROM
+  and the Assembler could not write. A whole session (compile, run,
+  assemble, link, Filer) writes nothing to >390C->3DFF but the routine's
+  workspace (harness/memuse.cjs).
 
 ## Files
 
@@ -173,6 +198,8 @@ same output as the card (tests/test_compiler.py).
 - `tests/test_cartridge.py` — the layout's invariants; the cartridge boots.
 - `tests/test_compiler.py`, `pcode99/ucsd.py` — compile and run a program
   from the p-System's disks (`data/disks/`).
+- `pcode99/romvol.py`, `tests/test_romvol.py` — the disks in ROM: Filer,
+  Editor, Compiler, Assembler and Linker from ROM with a blank work disk.
 - `harness/gram.cjs` — turns on js99er's GRAM (FinalGROM99's GRAM mode).
 - `harness/gromlog.cjs`, `harness/gromall.cjs`, `harness/pchist.cjs`,
   `harness/cartwatch.cjs`, `harness/memuse.cjs` — debugging: GROM

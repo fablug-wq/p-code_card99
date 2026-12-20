@@ -1,5 +1,6 @@
 """UCSD p-System disk images (the directory at block 2, big-endian, as the
-TI-99/4A p-System writes it): add a text file, for the tests."""
+TI-99/4A p-System writes it): a blank work disk, a text file added, for the
+tests."""
 import struct
 
 BLOCK = 512
@@ -45,4 +46,18 @@ def add_text(img, name, text):
     struct.pack_into(">H", dirb, 16, nf + 1)
     d[DIR:DIR + 4 * BLOCK] = dirb
     d[first * BLOCK:first * BLOCK + len(data)] = data
+    return bytes(d)
+
+
+def blank(img, name="WORK"):
+    """The disk image with an empty directory and the volume name name: a
+    work disk (sector 0, the TI controller's, stays as it is)."""
+    d = bytearray(img)
+    dirb = bytearray(d[DIR:DIR + 4 * BLOCK])
+    dirb[6] = len(name)
+    dirb[7:14] = name.encode("ascii").ljust(7, b"\0")
+    struct.pack_into(">H", dirb, 16, 0)
+    dirb[ENTRY:] = bytes(len(dirb) - ENTRY)
+    d[DIR:DIR + 4 * BLOCK] = dirb
+    d[6 * BLOCK:] = bytes(len(d) - 6 * BLOCK)
     return bytes(d)

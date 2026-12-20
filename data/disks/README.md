@@ -8,3 +8,6 @@ with permission:
 - `ASM-LNK.DSK` — SYSTEM.ASSMBLER, SYSTEM.LINKER, 9900.OPCODES, 9900.ERRORS
 
 tests/test_compiler.py compiles and runs a program from COMPILER.DSK.
+
+The build puts them in the ROM too (pcode99/romvol.py): units #10-#12,
+named ROMCOMP, ROMEDIT and ROMASM.

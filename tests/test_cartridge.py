@@ -149,6 +149,18 @@ class Cartridge(unittest.TestCase):
             m.frames(300)
             self.assertTrue(screen40(m)[0].startswith("Command: E(dit, R(un"), screen40(m)[0])
 
+    def test_without_rom_volumes(self):
+        # --no-disks: the 64K ROM of before, no units #10-#12
+        with tempfile.TemporaryDirectory() as out:
+            build.main(["--out", out, "--no-disks"])
+            self.assertEqual(os.path.getsize(os.path.join(out, "PCODEC.bin")), 0x10000)
+            with Machine(os.path.join(out, "PCODE8.bin"), grom=os.path.join(out, "PCODEG.bin"),
+                         cards=[(os.path.join(ROOT, "harness", "gram.cjs"), {})]) as m:
+                self.boot(m)
+                m.type("F"); m.frames(1200)
+                text = screen40(m)
+                self.assertTrue(any(r.startswith("Can't find SYSTEM.FILER") for r in text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

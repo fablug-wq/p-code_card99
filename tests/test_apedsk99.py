@@ -23,7 +23,7 @@ try:
 except ImportError:
     AVAILABLE = False
 
-from pcode99 import build
+from pcode99 import build, ucsd
 from test_compiler import DISKS, HAVE_DISKS, GRAM
 from test_reference import screen40
 
@@ -43,8 +43,10 @@ class APEDSK99(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def edit_and_write(self, dsk1):
-        dsk = {"1": dsk1, "2": os.path.join(DISKS, "EDT-FIL.DSK")}
+    def edit_and_write(self, dsk1, editor_disk=True, volume="COMPILR"):
+        dsk = {"1": dsk1}
+        if editor_disk:
+            dsk["2"] = os.path.join(DISKS, "EDT-FIL.DSK")
         ape = (os.path.join(ROOT, "harness", "apedsk99.cjs"), {"dsr": DSR, "dsk": dsk})
         out = self.tmp.name
         with Machine(os.path.join(out, "PCODE8.bin"), grom=os.path.join(out, "PCODEG.bin"),
@@ -54,7 +56,7 @@ class APEDSK99(unittest.TestCase):
                 m.frames(120)
                 if screen40(m)[0].startswith("Command: E(dit, R(un"):
                     break
-            self.assertIn("Welcome COMPILR", "\n".join(screen40(m)))
+            self.assertIn("Welcome " + volume, "\n".join(screen40(m)))
             m.type("E"); m.frames(600); m.type("\r"); m.frames(600)
             m.type("I"); m.frames(200); m.type("PROGRAM X;\rBEGIN\rEND.\r"); m.frames(100)
             m.press("CTRL", "C"); m.frames(200)
@@ -67,6 +69,17 @@ class APEDSK99(unittest.TestCase):
         self.assertIn("Your file is 32 bytes long.", text)
         self.assertGreater(log["writes"], 0)
         self.assertEqual(log["protected"], 0)
+
+    def test_editor_from_rom_writes_to_work_disk(self):
+        # only a blank work disk in DSK1: the Editor comes from ROM (#11)
+        with open(os.path.join(DISKS, "COMPILER.DSK"), "rb") as f:
+            work = ucsd.blank(f.read(), "WORK")
+        p = os.path.join(self.tmp.name, "WORK.DSK")
+        with open(p, "wb") as f:
+            f.write(work)
+        text, log = self.edit_and_write(p, editor_disk=False, volume="WORK")
+        self.assertIn("Your file is 32 bytes long.", text)
+        self.assertGreater(log["writes"], 0)
 
     def test_protected_dsk(self):
         with open(os.path.join(DISKS, "COMPILER.DSK"), "rb") as f:
