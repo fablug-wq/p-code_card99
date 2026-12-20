@@ -22,7 +22,8 @@ mode (byte 3 = `G`): the cartridge swaps parts of the p-System into GRAM.
 
 `data/disks/` holds TI's p-System disks (Compiler, Editor/Filer,
 Assembler/Linker); tests/test_compiler.py compiles and runs a program from
-them.
+them, tests/test_assembler.py assembles a procedure (SYSTEM.ASSMBLER),
+links it to a Pascal program (SYSTEM.LINKER) and runs it.
 
 The card's ROM and GROM are not in this repository: they are read from
 js99er's `p-code-card.ts`, which ti99-headless carries.

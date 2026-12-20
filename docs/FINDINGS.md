@@ -152,7 +152,12 @@ same output as the card (tests/test_compiler.py).
   a file with the Editor. On a DSK with APEDSK99's protect tab (VIB byte >10
   = 'P', `CALL PDSK`) the Editor says "ERROR: Writing out the file"
   (`CALL UDSK(n)` in TI BASIC takes the tab off).
-- **Not tested on a real TI yet.**
+- **Assembler and Linker** (ASM-LNK.DSK) run on the cartridge: a `.PROC`
+  with a VAR parameter (its address on the p-machine stack, `*R10+`; return
+  `B *R11`) linked to a Pascal program that declares it EXTERNAL
+  (tests/test_assembler.py).
+- **Real TI** (FinalGROM99 + APEDSK99): boots to the command line, the
+  Editor works.
 
 ## Files
 
