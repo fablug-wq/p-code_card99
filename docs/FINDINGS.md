@@ -62,7 +62,7 @@ ti99-headless as an external card (`harness/pcode_card.cjs`), traced with
      could come from ROM, but GROMs 0-6 are still 42K, and the p-System's
      block → GROM address mapping would have to change.
 
-## The FinalGROM99 cartridge (branch `finalgrom99`)
+## The FinalGROM99 cartridge
 
 `python3 -m pcode99.build` writes `out/PCODEC.bin` (64K ROM, 8 banks; the
 same file as `PCODE8.bin` for ti99-headless) and `out/PCODEG.bin` (40K GROM
