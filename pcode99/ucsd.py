@@ -41,7 +41,7 @@ def add_text(img, name, text):
     e[6] = len(name)
     e[7:7 + len(name)] = name.encode("ascii")
     struct.pack_into(">H", e, 22, BLOCK)            # bytes in the last block
-    e[24:26] = last[24:26]                          # the date of the last file
+    e[24:26] = last[24:26] if nf else dirb[20:22]   # the last file's date, or the volume's
     dirb[ENTRY * (nf + 1):ENTRY * (nf + 2)] = e
     struct.pack_into(">H", dirb, 16, nf + 1)
     d[DIR:DIR + 4 * BLOCK] = dirb

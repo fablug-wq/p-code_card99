@@ -16,7 +16,8 @@ cartridge. DSK1-DSK3 stay the real drives. `out/WORK.DSK` is such a
 blank disk, with a USERLIB.TEXT that lets programs find the library units
 (SPRITE, SOUND, SPEECH, RANDOM...) in ROM when they run; to compile one,
 name the library before `USES`: `{$U #10:SYSTEM.LIBRARY} USES RANDOM;`
-(or copy SYSTEM.LIBRARY to the work disk). The p-System also starts
+(or copy SYSTEM.LIBRARY to the work disk). `examples/DEMO.DSK`: three
+ready-to-run programs (primes, sprites, music). The p-System also starts
 without a disk, but then it cannot write anything. While it starts (about
 half a minute) the screen says "U.C.S.D. p-System is starting. Please
 wait...". `docs/FINDINGS.md` says how
