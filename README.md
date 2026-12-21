@@ -24,7 +24,9 @@ python3 -m pcode99.build --no-disks   # the ROM without the disks (64K, 8 banks)
 ```
 
 For emulators (js99er, MAME): `out/PCODE.rpk`, ROM and GROM in one file
-(turn GRAM on in js99er's options).
+(turn GRAM on in js99er's options). In js99er pick a real disk controller
+(TI): its default one ("Generic", its own DSR) reads sectors but ignores
+sector writes, so whatever the p-System writes is lost without an error.
 
 On the FinalGROM99's SD card: `PCODEC.bin` and `PCODEG.bin`, in the same
 folder (one image, ROM + GROM). The menu shows one entry, `P-SYSTEM`, from
