@@ -57,6 +57,15 @@ TABLES = [
 # not run in the trace, and a vector.
 MOVE_DATA = {(RAM, a) for a in (0x2176, 0x2AB0, 0x34C6, 0x34F0, 0x34FE, 0x3504,
                                 0x3508, 0x350E, 0x3556, 0x3564)}
+# The cassette driver (bank 1 >5B22->5F5B, unit #31 TAPE): nothing ran it
+# in the trace, and its code reaches routines through registers (BL *R9,
+# B *R6) and passes text addresses inline (BLWP @>478E / DATA >5F40,...).
+# Reviewed word by word: every word in >4000->5FFF from >5B22 to >5F05 is
+# an address (code, constants in the common 4K, its prompts); from >5F06
+# on, the prompts' text, none.
+CASSETTE_CODE = (0x5B22, 0x5F06)
+CASSETTE_TEXT = (0x5F06, 0x5F5C)
+
 # A jump table in bank 1 (MOV @>5F8C(R4),R4 / B *R4): its first two words
 # were traced as instructions (the code they point to runs right after).
 MOVE_DATA |= {("b1", 0x5F8C), ("b1", 0x5F8E)}
@@ -66,7 +75,7 @@ MOVE_DATA |= {("b1", 0x5F8C), ("b1", 0x5F8E)}
 RAM_TEXT = [(0x2416, 0x2517), (0x2AF8, 0x2B25), (0x308E, 0x3249)]
 
 # Words never moved (text, masks...): (image, word address).
-KEEP_DATA = {
+KEEP_DATA = {("b1", a) for a in range(*CASSETTE_TEXT, 2)} | {
     ("b0", 0x406C), ("b0", 0x406E),           # "NOGO"
     ("b0", 0x5DD6),                            # ORI R0,>4000 (not traced)
     ("b0", 0x5A88),                            # constant >4201
@@ -220,6 +229,10 @@ def relocations(images, codes, descs=()):
             moves[(bk, a)] = v + SHIFT
     for key in MOVE_DATA:
         moves[key] = images.word(*key) + SHIFT
+    for a in range(*CASSETTE_CODE, 2):
+        v = images.word("b1", a)
+        if ROM_LO <= v < ROM_HI:
+            moves[("b1", a)] = v + SHIFT
     allcode = set(codes["b0"]) | set(codes["b1"])
     for name in ("b0", "b1", RAM):
         base = images.base[name]

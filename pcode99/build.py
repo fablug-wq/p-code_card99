@@ -45,7 +45,8 @@ T0 = 0x3536              # RAM word (freed in the bank switch routines): R2 save
 COMMON = 0x6038          # common area: the card's power-up code, free (>6038->6093)
 BOOT2 = 0x7F10           # bank 2: the boot
 ENTRY = 0x7FFA           # bank 0: the menu's start address
-GLUE1 = 0x7BD2           # bank 1: free (the cassette driver's code)
+GLUE1 = 0x3A80           # RAM: bank 1's translations (bank 1 has no room)
+GLUE1_END = 0x3C00
 GLUE3 = 0x7000           # bank 3
 XLAT_BANK = 3
 SWAP_BANK = 4            # banks 4, 5...: the swapped GROM pieces (the pager)
@@ -66,12 +67,13 @@ def o(a):
     return a - 0x6000
 
 
-def put(img, addr, words, expect=None):
+def put(img, addr, words, expect=None, base=0x6000):
+    at = addr - base
     if expect is not None:
-        have = bytes(img[o(addr):o(addr) + 2 * len(expect)])
+        have = bytes(img[at:at + 2 * len(expect)])
         assert have == asm(expect), "%04X: %s, not %s" % (addr, have.hex(), asm(expect).hex())
     code = asm(words)
-    img[o(addr):o(addr) + len(code)] = code
+    img[at:at + len(code)] = code
     return addr + len(code)
 
 
@@ -95,7 +97,7 @@ def xl_head(v):
             0xA082]                   # A    R2,R2
 
 
-def glue(img, addr, v, port_write, post, retry, pre=()):
+def glue(img, addr, v, port_write, post, retry, pre=(), base=0x6000):
     """pre + the translation of Rv + post, then the pager call for a TAB 0
     (BLWP @PAGEV / DATA 2*v / B @retry: retry sets R2 from Rv again)."""
     words = list(pre) + [0xC0A2, TABR, None, 0xA080 | v] + port_write + [0xC0A0, T0] + list(post)
@@ -103,7 +105,7 @@ def glue(img, addr, v, port_write, post, retry, pre=()):
     stub = addr + 2 * len(words)
     words[j] = jump(0x1300, addr + 2 * j, stub)       # JEQ stub
     words += [0x0420, PAGEV, 2 * v] + B(retry)
-    return put(img, addr, words)
+    return put(img, addr, words, base=base)
 
 
 def jump(op, at, target):
@@ -124,9 +126,10 @@ def at_r5():                          # MOVB R2,*R5, twice
     return [0xD542, 0x06C2, 0xD542]
 
 
-def patch_xlat(b0, b1, b3):
+def patch_xlat(b0, b1, b3, low):
     """Every place where the card's code writes a GROM address goes through
     the translation: the p-System keeps the addresses of the card's GROMs.
+    Bank 1's translations go to low memory (into low: {address: words}).
     -> the address of INIT_RET (common area)."""
     for img in (b0, b1):
         # In-place p-code, IC in R8 (>4158 in the card), back with RT;
@@ -158,12 +161,15 @@ def patch_xlat(b0, b1, b3):
         [0xD844, 0x0402, 0x1000, 0xD860, 0x8389, 0x0402, 0x0456])
     put(b3, 0x70B6, [0x04E0, 0x6000] + B(gc))
     assert g <= 0x70B6 or g > 0x70BE
-    # Bank 1: block reads and the volume table, R6 to *R5.
+    # Bank 1: block reads and the volume table, R6 to *R5. In RAM: bank 1
+    # is full now that the cassette driver is back.
+    ram = bytearray(GLUE1_END - GLUE1)
     g = GLUE1
     for site in (0x784A, 0x7864, 0x797E, 0x7998, 0x79B4):
         put(b1, site, B(g) + [0x1000, 0x1000], [0xD546, 0x06C6, 0xD546, 0x06C6])
-        g = glue(b1, g, 6, at_r5(), B(site + 8), g + 4, pre=xl_head(6))
-    assert g <= 0x7F5C
+        g = glue(ram, g, 6, at_r5(), B(site + 8), g + 4, pre=xl_head(6), base=GLUE1)
+    assert g <= GLUE1_END
+    low[GLUE1] = list(struct.unpack(">%dH" % ((g - GLUE1) // 2), bytes(ram[:g - GLUE1])))
     return init_ret
 
 
@@ -229,16 +235,6 @@ def pager(sig, sv):
                  2 * gs[0], tabs[gs[0]], 2 * gs[1], tabs[gs[1]]]
     assert DESC + 2 * len(desc) <= PWS
     return {PAGEV: [PWS, PAGER, DESC], GP: gp, DESC: desc, PAGER: code}
-
-
-def patch_cassette(b1):
-    """No cassette: its two entries (>5B22 write, >5B68 read in the card)
-    call a vector that answers "volume not on line"; its code is free."""
-    put(b1, 0x7B22, [0x0204, 0x7BC8], [0x0204, 0x5C38])
-    put(b1, 0x7B68, [0x0204, 0x7BC8], [0x0204, 0x5D3C])
-    put(b1, 0x7BC8, [0x2824, 0x7BCC, 0x0200, 0x0009, 0x0380])   # WS >2824: R0 = 9; RTWP
-    for a in range(0x7BD2, 0x7F5C, 2):
-        w16(b1, o(a), 0)
 
 
 def patch_boot(bank2, init_ret):
@@ -349,8 +345,8 @@ def build_rom(rom, grom, tab, sv, vols=()):
     for img in (b0, b1):
         w16(img, 0x0004, 0)
     bank2, b3 = bytearray(0x2000), bytearray(0x2000)
-    patch_cassette(b1)
-    init_ret = patch_xlat(b0, b1, b3)
+    glue1 = {}
+    init_ret = patch_xlat(b0, b1, b3, glue1)
     assert b0[:0x1000] == b1[:0x1000]
     patch_menu(b0)
     patch_ram(ram)
@@ -367,11 +363,16 @@ def build_rom(rom, grom, tab, sv, vols=()):
     # the pager and the TAB
     low = pager(signature((b0, b1, b3)), sv)
     low[TABR] = tab
+    low.update(glue1)
     first = SWAP_BANK + len(sv.data)        # the ROM volumes' first bank
     rv = romvol.low(first, [len(v) // romvol.SECTOR for v in vols], banner.BANNER)
     rv.update(banner.low(grom, romvol.ROMV))
     assert not set(rv) & set(low) and max(rv) < PAGEV
     low.update(rv)
+    end = 0
+    for addr in sorted(low):                # no two blocks overlap
+        assert addr >= end, "low memory >%04X overlaps" % addr
+        end = addr + 2 * len(low[addr])
     for addr in sorted(low):
         stream += asm([addr, len(low[addr])] + low[addr])
     stream += asm([0])
@@ -446,6 +447,9 @@ def main(argv=None):
             f.write(data)
     with open(os.path.join(args.out, "PCODE.rpk"), "wb") as f:
         f.write(rpk(crom, cgrom))
+    if vols:
+        with open(os.path.join(args.out, "WORK.DSK"), "wb") as f:
+            f.write(romvol.work_disk(args.disks))
     print("ROM %d bytes (%d words moved, %d ROM volumes), GROM %d bytes"
           % (len(crom), len(moves), len(vols), len(cgrom)))
 

@@ -110,10 +110,29 @@ same output as the card (tests/test_compiler.py).
   free (>390C->3FFF; >3E00->3FFF used), copied there at boot. A compile and
   run of the test program swaps 4 times.
 - **ROM space**: the card's power-up/boot code (>6038->6093 common) holds
-  two glue routines; the cassette driver (bank 1 >5BC8->5F5C) is replaced by
-  "volume not on line" and holds the bank 1 glue; bank 3 holds the bank 0
-  glue (entered and left at the same address with a different instruction
-  in each bank).
+  two glue routines; bank 3 holds the bank 0 glue (entered and left at the
+  same address with a different instruction in each bank); bank 1 is full,
+  so its glue (five block-read translations) is in low memory (>3A80,
+  copied at boot: RAM code runs in any bank).
+- **Cassette** (unit #31 TAPE, bank 1 >5B22->5F5B): the card's driver,
+  moved like the rest. Nothing ran it in the trace, and it reaches its
+  routines through registers and passes its prompts' addresses inline, so
+  its words were reviewed one by one (reloc.CASSETTE_CODE: every word in
+  >4000->5FFF up to >5F05 is an address; the prompts' text after it is
+  not). In js99er the Filer's Transfer to TAPE: shows the driver's
+  prompts (REWIND, SET TO RECORD); after the key the driver waits on the
+  TMS9901 timer (>5D30, TB 15) and js99er never answers it: the real card
+  stops at the same address. Recording and playing a tape is left to a
+  real TI.
+- **Printer and RS232** (#6-#8): no RS232 card in ti99-headless; a
+  Transfer to PRINTER: answers "Put in PRINTER:" as on the real card.
+- **Library units** (SYSTEM.LIBRARY: MISC, SUPPORT, SPRITE, SOUND, BEEP,
+  SPEECH, RANDOM): the compiler looks for them in *SYSTEM.LIBRARY (the
+  root volume: the work disk) unless the program names the library,
+  `{$U #10:SYSTEM.LIBRARY}` before `USES`; a run finds them through the
+  root's USERLIB.TEXT, a list of library files (`#10:SYSTEM.LIBRARY`).
+  The build writes out/WORK.DSK, a blank work disk with that USERLIB.TEXT
+  (romvol.work_disk). Copying SYSTEM.LIBRARY to the work disk does both.
 - **Relocation**: what the trace (data/exec.json: boot, Filer, Editor, a
   compile and a run with REAL, long integers and strings on the real card)
   runs is traced; the immediates that are ROM addresses are listed by hand

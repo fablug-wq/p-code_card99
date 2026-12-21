@@ -22,6 +22,8 @@ zeros, as the volume's free space.
 import os
 import struct
 
+from . import ucsd
+
 SECTOR = 256
 PER_BANK = 0x2000 // SECTOR
 FIRST_DRIVE = 4                  # drives 4, 5, 6: units #10, #11, #12
@@ -180,3 +182,17 @@ def banks(vols):
             b = v[a:a + 0x2000]
             out.append(bytearray(b) + bytearray(0x2000 - len(b)))
     return out
+
+
+# On the work disk: the library list the p-System reads when a program runs
+# (it looks for the units a program USES in the files *USERLIB.TEXT names,
+# * being the root volume: the work disk). The compiler does not read it:
+# a program says {$U #10:SYSTEM.LIBRARY} before USES.
+USERLIB = "#10:SYSTEM.LIBRARY\n"
+
+
+def work_disk(folder, name="WORK"):
+    """A blank p-System disk for DSK1 (from COMPILER.DSK's format), with
+    USERLIB.TEXT."""
+    with open(os.path.join(folder, DISKS[0]), "rb") as f:
+        return ucsd.add_text(ucsd.blank(f.read(), name), "USERLIB.TEXT", USERLIB)

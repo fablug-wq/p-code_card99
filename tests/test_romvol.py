@@ -26,6 +26,17 @@ from pcode99 import build, romvol, ucsd
 from test_compiler import DISKS, EXPECTED, GRAM, PROGRAM
 from test_assembler import ASM, PAS
 
+USES = """\
+PROGRAM U;
+{$U #10:SYSTEM.LIBRARY} USES RANDOM;
+VAR I: INTEGER;
+BEGIN
+  SET_RND(1.0, 2.0);
+  I := RND_INT(10);
+  IF (I >= 0) AND (I <= 10) THEN WRITELN('RND OK')
+END.
+"""
+
 HAVE_DISKS = all(os.path.exists(os.path.join(DISKS, n)) for n in romvol.DISKS)
 
 
@@ -56,8 +67,8 @@ class ROMVolumes(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         build.main(["--out", cls.tmp.name])
-        with open(os.path.join(DISKS, "COMPILER.DSK"), "rb") as f:
-            cls.work = ucsd.blank(f.read(), "WORK")
+        with open(os.path.join(cls.tmp.name, "WORK.DSK"), "rb") as f:
+            cls.work = f.read()                     # blank, with USERLIB.TEXT
 
     @classmethod
     def tearDownClass(cls):
@@ -142,6 +153,38 @@ class ROMVolumes(unittest.TestCase):
             self.step(m, "X")
             text = self.step(m, "#4:TL\r", until="I=")
             self.assertEqual(text[-1], "I=42", text)
+
+    def test_uses_a_library_unit(self):
+        # the compiler finds RANDOM through $U, the run through USERLIB.TEXT
+        work = ucsd.add_text(self.work, "U.TEXT", USES)
+        with self.machine(work) as m:
+            self.step(m, "C", 600)
+            self.step(m, "#4:U\r", 300)
+            text = self.step(m, "#4:U\r", until="Command")
+            self.assertIn("Using RANDOM", text)
+            self.assertTrue(any("lines compiled" in r for r in text), text)
+            text = self.step(m, "R", 1200, until="RND")
+            self.assertEqual(text[-1], "RND OK", text)
+
+    def test_printer_and_tape(self):
+        # no RS232 card: the printer is not on line; the cassette driver
+        # (back in bank 1) asks for the tape. Further on, js99er's 9901
+        # timer never answers the driver's wait (the real card stops at
+        # the same place, >5D30).
+        work = ucsd.add_text(self.work, "T.TEXT", "BEGIN\nEND.\n")
+        with self.machine(work) as m:
+            self.step(m, "F", 1200)
+            for k in ("T", "#4:T.TEXT\r"):
+                self.step(m, k, 300)
+            text = self.step(m, "PRINTER:\r", 600, until="Put in")
+            self.assertIn("Put in PRINTER:", text)
+            self.step(m, " ", 600)
+            for k in ("T", "#4:T.TEXT\r"):
+                self.step(m, k, 300)
+            text = self.step(m, "TAPE:\r", 600, until="PRESS A KEY")
+            self.assertIn("* REWIND TAPE -> PRESS A KEY *", text)
+            text = self.step(m, " ", 600, until="RECORD")
+            self.assertIn("*SET TO RECORD-> PRESS A KEY *", text)
 
 
 if __name__ == "__main__":
