@@ -22,7 +22,7 @@ import os
 import struct
 import zipfile
 
-from . import bootcode, extract, layout, paths, reloc, romvol, volume
+from . import banner, bootcode, extract, layout, paths, reloc, romvol, volume
 
 ROOT = paths.ROOT
 SHIFT = 0x2000
@@ -354,9 +354,9 @@ def build_rom(rom, grom, tab, sv, vols=()):
     assert b0[:0x1000] == b1[:0x1000]
     patch_menu(b0)
     patch_ram(ram)
+    for site in romvol.SITES:               # the BIOS's DSR calls (bank 1)
+        put(b1, site, [0x0420, romvol.ROMV], [0x0420, romvol.DSR])
     if vols:
-        for site in romvol.SITES:           # the BIOS's DSR calls (bank 1)
-            put(b1, site, [0x0420, romvol.ROMV], [0x0420, romvol.DSR])
         romvol.patch_units(ram)
     stream = bytearray()
     blocks = bootcode.blocks(grom)
@@ -368,10 +368,10 @@ def build_rom(rom, grom, tab, sv, vols=()):
     low = pager(signature((b0, b1, b3)), sv)
     low[TABR] = tab
     first = SWAP_BANK + len(sv.data)        # the ROM volumes' first bank
-    if vols:
-        rv = romvol.low(first, [len(v) // romvol.SECTOR for v in vols])
-        assert not set(rv) & set(low) and max(rv) < PAGEV
-        low.update(rv)
+    rv = romvol.low(first, [len(v) // romvol.SECTOR for v in vols], banner.BANNER)
+    rv.update(banner.low(grom, romvol.ROMV))
+    assert not set(rv) & set(low) and max(rv) < PAGEV
+    low.update(rv)
     for addr in sorted(low):
         stream += asm([addr, len(low[addr])] + low[addr])
     stream += asm([0])

@@ -182,7 +182,16 @@ same output as the card (tests/test_compiler.py).
   two volumes of the same name the root volume COMPILR: was the one in ROM
   and the Assembler could not write. A whole session (compile, run,
   assemble, link, Filer) writes nothing to >390C->3DFF but the routine's
-  workspace (harness/memuse.cjs).
+  workspace (harness/memuse.cjs). The routine is installed with
+  `--no-disks` too, with no volumes (every call goes to the DSR).
+- **Start-up message** (`pcode99/banner.py`). After the menu the screen
+  stays empty for about 30 seconds (in js99er): the p-System initializes
+  itself in p-code before it loads its character set and says "Welcome".
+  It sets text mode (names >0800, patterns >0000) and clears the screen
+  before its first sector read (DSK1's init comes before the last clear),
+  so the first read through the ROM disk routine writes the patterns of
+  the message's characters (the p-System's own: card GROM >E3C2 + 8 * c)
+  and two lines; the p-System clears them some seconds before "Welcome".
 
 ## Files
 
@@ -198,6 +207,7 @@ same output as the card (tests/test_compiler.py).
 - `tests/test_cartridge.py` — the layout's invariants; the cartridge boots.
 - `tests/test_compiler.py`, `pcode99/ucsd.py` — compile and run a program
   from the p-System's disks (`data/disks/`).
+- `pcode99/banner.py` — the start-up message.
 - `pcode99/romvol.py`, `tests/test_romvol.py` — the disks in ROM: Filer,
   Editor, Compiler, Assembler and Linker from ROM with a blank work disk.
 - `harness/gram.cjs` — turns on js99er's GRAM (FinalGROM99's GRAM mode).

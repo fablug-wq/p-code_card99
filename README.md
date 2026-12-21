@@ -12,7 +12,10 @@ TI's three p-System disks are in the ROM too, as read-only volumes #10
 (ROMCOMP: Compiler, SYSTEM.LIBRARY), #11 (ROMEDIT: Editor, Filer) and #12
 (ROMASM: Assembler, Linker): with a blank p-System disk in DSK1 (the work
 disk, where everything is written) the whole p-System runs from the
-cartridge. DSK1-DSK3 stay the real drives. `docs/FINDINGS.md` says how
+cartridge. DSK1-DSK3 stay the real drives. The p-System also starts
+without a disk, but then it cannot write anything. While it starts (about
+half a minute) the screen says "U.C.S.D. p-System is starting. Please
+wait...". `docs/FINDINGS.md` says how
 the card works and how the cartridge is built.
 
 ```

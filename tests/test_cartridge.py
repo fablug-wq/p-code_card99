@@ -149,6 +149,19 @@ class Cartridge(unittest.TestCase):
             m.frames(300)
             self.assertTrue(screen40(m)[0].startswith("Command: E(dit, R(un"), screen40(m)[0])
 
+    def test_message_while_it_starts(self):
+        # the screen says the p-System is starting (banner.py) until the
+        # p-System clears it for "Welcome"
+        out = self.tmp.name
+        with Machine(os.path.join(out, "PCODE8.bin"), grom=os.path.join(out, "PCODEG.bin"),
+                     cards=[(os.path.join(ROOT, "harness", "gram.cjs"), {})]) as m:
+            m.menu(2)
+            m.frames(300)
+            text = [r.strip() for r in screen40(m) if r.strip()]
+            self.assertEqual(text, ["U.C.S.D. p-System is starting.", "Please wait..."])
+            text = self.boot(m)
+            self.assertNotIn("Please wait...", [r.strip() for r in text])
+
     def test_without_rom_volumes(self):
         # --no-disks: the 64K ROM of before, no units #10-#12
         with tempfile.TemporaryDirectory() as out:

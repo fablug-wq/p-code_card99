@@ -65,8 +65,9 @@ def volumes(folder):
     return out
 
 
-def _asm(items, base):
-    """Words, labels (str) and jumps ((opcode, label)) -> words."""
+def asm(items, base):
+    """Words, labels (a str: the address of what follows), jumps ((opcode,
+    label)) and label addresses (("@", label): a word) -> words."""
     at, labels = base, {}
     for it in items:
         if isinstance(it, str):
@@ -77,7 +78,9 @@ def _asm(items, base):
     for it in items:
         if isinstance(it, str):
             continue
-        if isinstance(it, tuple):
+        if isinstance(it, tuple) and it[0] == "@":
+            it = labels[it[1]]
+        elif isinstance(it, tuple):
             d = (labels[it[1]] - (at + 2)) // 2
             assert -128 <= d <= 127
             it = it[0] | (d & 0xFF)
@@ -86,11 +89,11 @@ def _asm(items, base):
     return words
 
 
-def routine():
-    """The RAM routine (BLWP @ROMV): sector I/O for the ROM drives. R8 holds
-    the volume's index (R0 cannot index)."""
-    n = len(DISKS)
-    return _asm([
+def routine(n=len(DISKS), first_call=None):
+    """The RAM routine (BLWP @ROMV): sector I/O for n ROM drives (0: none,
+    every call goes to the DSR). R8 holds the volume's index (R0 cannot
+    index). first_call: a routine to BL to on each call (banner.py)."""
+    return asm(([0x06A0, first_call] if first_call else []) + [
         0xD220, 0x834C,          # MOVB @>834C,R8   drive
         0x0988,                  # SRL  R8,8
         0x0228, -FIRST_DRIVE & 0xFFFF,   # AI R8,-4
@@ -153,17 +156,20 @@ def patch_units(ram):
         ram[a:a + 2] = DISK.to_bytes(2, "big")
 
 
-def low(bank0, sizes):
+def low(bank0, sizes, first_call=None):
     """{address: words} for low memory: the vector, the volume table (the
     volumes from bank0 on, sizes in sectors) and the routine."""
-    code = routine()
+    code = routine(len(sizes), first_call)
     assert ROMPC + 2 * len(code) <= ROMWS and ROMWS + 32 <= LOW_END
     vt, bank = [], bank0
     for n in sizes:
         vt += [0x6000 + 2 * bank, n]
         bank += (n + PER_BANK - 1) // PER_BANK
     assert VTAB + 2 * len(vt) <= ROMPC
-    return {ROMV: [ROMWS, ROMPC], VTAB: vt, ROMPC: code}
+    out = {ROMV: [ROMWS, ROMPC], ROMPC: code}
+    if vt:
+        out[VTAB] = vt
+    return out
 
 
 def banks(vols):
